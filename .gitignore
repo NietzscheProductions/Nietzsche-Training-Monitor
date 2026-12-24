@@ -1,0 +1,8 @@
+dist/
+.env
+.env.*
+config.local.json
+*.npz
+*.pt
+*.safetensors
+*.zip

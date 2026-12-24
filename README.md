@@ -1,1 +1,39 @@
-# Nietzsche-Training-Monitor
+# Nietzsche Training Monitor
+
+A read-only, responsive dashboard for model training and evaluation. It charts validation and training loss, next-token accuracy, perplexity, paired and written evaluations, model comparisons and checkpoint history. It refreshes from stored training records every 60 seconds while the page is open.
+
+This repository is the **public source code only**. The deployed monitor, connected Google Drive account, actual reports, checkpoint files, private resource identifiers and credentials are not included.
+
+## Structure
+
+- `web/` – HTML, styling, interactive dashboard and polling logic.
+- `worker/server.js` – private server-side snapshot handler and metric projection.
+- `scripts/build.mjs` – dependency-free build.
+- `tests/snapshot.test.mjs` – synthetic fixture tests.
+
+## Build and test
+
+Requires Node.js 20+.
+
+```sh
+node scripts/build.mjs
+node --test tests/snapshot.test.mjs
+```
+
+The build produces `dist/server/index.mjs`, an ES module Worker with a default fetch handler. This is a server-backed application, not a GitHub Pages deployment.
+
+## Private deployment configuration
+
+The source expects a hosting environment that supplies an authenticated, request-scoped app connector (`ctx.props.CONNECTORS`) with a read-only Google Drive connection, and enforces site visitor authentication. Configure the following **server-side** settings in your own deployment:
+
+- `DRIVE_CONNECTOR_ID` – the permitted Google Drive connector identifier.
+- `REPORTS_FOLDER_URL` – your private Drive evaluation reports folder URL.
+- `MODEL_FOLDERS_JSON` – optional JSON mapping versions (for example, `"0.9"`) to their Drive checkpoint folders.
+
+Do not commit real settings, tokens, OAuth secrets, data or model files. The server discovers folder and report records, reads only bounded JSON metadata, never downloads model weights, restricts requests to the same origin and does not provide a general-purpose connector proxy.
+
+The dashboard shows saved checkpoint data, not unrecorded GPU state or real-time Colab runtime telemetry. Evaluation thresholds are 60% accuracy, loss ≤ 2.0, perplexity ≤ 7.4, 16/16 paired answers and 16/16 good written answers, evaluated on one checkpoint.
+
+## GitHub Pages
+
+The repository root contains a public launch page that directs authorized visitors to the private dashboard. GitHub Pages does not process or display live training data itself.

@@ -1,0 +1,49 @@
+// Deployment-specific values must be injected server-side, never committed.
+function privateConfig(env) {
+  const validFolder = value => typeof value === "string" && /^https:\/\/drive\.google\.com\/drive\/folders\/[\w-]+$/.test(value);
+  const connectorId=env?.DRIVE_CONNECTOR_ID, reports=env?.REPORTS_FOLDER_URL;
+  if(typeof connectorId!=="string"||!connectorId||!validFolder(reports))throw new AppError("configuration_required","Configure the private Drive connector and reports folder.");
+  let folders={};
+  if(env.MODEL_FOLDERS_JSON){
+    const parsed=JSON.parse(env.MODEL_FOLDERS_JSON);
+    for(const [v,url] of Object.entries(parsed))if(/^0\.\d+$/.test(v)&&validFolder(url))folders[v]=url;
+  }
+  return {connectorId,reports,folders};
+}
+const N=x=>typeof x==="number"&&Number.isFinite(x), basename=f=>String(f.title||f.name||""), bounded=(x,len=600)=>typeof x==="string"?x.slice(0,len):undefined;
+function folderUrl(f){const u=f.url||f.display_url;return typeof u==="string"&&/^https:\/\/drive\.google\.com\/drive\/folders\/[\w-]+(?:\?[^\s]*)?$/.test(u)?u:/^[\w-]+$/.test(f.id||"")?"https://drive.google.com/drive/folders/"+f.id:null}
+function fileUrl(f){if(!/^[\w-]+$/.test(f.id||""))return null;return "https://drive.google.com/file/d/"+f.id+"/view"}
+function data(r){let x=r?.structuredContent??r?.content;if(Array.isArray(x)){const t=x.find(i=>i.type==="text");if(t)x=JSON.parse(t.text)}if(x?.structuredContent&&Object.keys(x).length<=4)x=x.structuredContent;return x}
+class AppError extends Error{constructor(status,message){super(message);this.status=status}}
+function projectRow(x,v){const o={version:v};for(const k of ["epoch","loss","accuracy","perplexity","train_loss","targets","train_targets","seconds","factual","both_correct","answer_targets","answer_train_loss"])if(N(x[k]))o[k]=x[k];return o}
+function projectTests(t){const out={};for(const [e,x] of Object.entries(t||{}).slice(0,100)){if(!/^\d+$/.test(e)||!x||typeof x!=="object")continue;let obj={counts:{}};for(const k of ["both_correct","original","reverse","same_answer","blank_same_as_original","blank_prefers_original_key","key_in_generation"])if(N(x.counts?.[k]))obj.counts[k]=x.counts[k];if(N(x.good_written))obj.good_written=x.good_written;if(Array.isArray(x.items))obj.items=x.items.slice(0,32).map(i=>({question:bounded(i.question,350),key:bounded(i.key,100),generated:bounded(i.generated,900),original_margin:N(i.original_margin)?i.original_margin:undefined,reverse_margin:N(i.reverse_margin)?i.reverse_margin:undefined,good_written:typeof i.good_written==="boolean"?i.good_written:undefined}));out[e]=obj}return out}
+function config(x){if(!x||typeof x!=="object")return {};return Object.fromEntries(["algorithm","lr","batch","parent_version","parent_epoch","epochs","rank","qa_rows","rehearsal_rows","scale"].filter(k=>typeof x[k]==="string"||N(x[k])).map(k=>[k,typeof x[k]==="string"?bounded(x[k],350):x[k]]))}
+function report(j){return {end:N(j.end)?j.end:undefined,best_loss_epoch:N(j.best_loss_epoch)?j.best_loss_epoch:undefined,training_status:bounded(j.training_status,70),possible_overfitting:j.possible_overfitting===true,summary:bounded(j.summary),reason:bounded(j.reason),validation_trend:bounded(j.validation_trend),parent:j.parent?{version:bounded(j.parent.version,20),epoch:N(j.parent.epoch)?j.parent.epoch:undefined}:undefined,training:config(j.training)}}
+const asJSON=(body,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+async function snapshot(binding, env){
+ const {connectorId:CID,reports:REPORTS,folders:KNOWN}=privateConfig(env);
+ if(!binding?.invoke)throw new AppError("binding_unavailable","Google Drive access is unavailable for this request.");
+ let hints=null;try{const context=await binding.getContext?.();if(context?.status==="success"){const c=context.connectors?.find(x=>x.connectorId===CID);if(c?.policy==="disabled")throw new AppError("connector_access_disabled","Google Drive is disabled by workspace policy.");hints=c?.tools||null}}catch(e){if(e instanceof AppError)throw e;}
+ function action(key){const m=hints?.filter(x=>x.actionName===key||x.actionName.endsWith("_"+key));if(m?.length===1)return m[0].actionName;if(m?.length>1)throw new AppError("tool_not_found","Drive action is ambiguous.");return key}
+ async function invoke(key,args){let r;try{r=await binding.invoke(CID,action(key),args)}catch{throw new AppError("upstream_error","Drive did not return a confirmed result. Try again.")};if(r?.status!=="success")throw new AppError(r?.status||"upstream_error",bounded(r?.message,180)||"Drive read failed.");return data(r.result)}
+ async function list(url){const r=await invoke("list_folder",{url,top_k:100});if(!Array.isArray(r?.files))throw new AppError("tool_error","Drive did not return a folder listing.");return r.files}
+ async function jsonFile(f){if(Number(f.size)>1200000)throw new AppError("tool_error","JSON report exceeds the read limit.");const url=fileUrl(f);if(!url)throw new AppError("tool_error","Invalid report identifier.");const r=await invoke("fetch",{url,download_raw_file:true,include_base64:true});if(r?.b64_string){const bytes=Uint8Array.from(atob(r.b64_string),c=>c.charCodeAt(0));return JSON.parse(new TextDecoder().decode(bytes))}if(typeof r?.content==="string"&&r.content)return JSON.parse(r.content);throw new AppError("tool_error","JSON metrics are unavailable.")}
+ const errors=[],folders={...KNOWN},groups={};let search;
+ try{search=await invoke("search",{query:"Nietzsche-",item_type:"folder",topn:100});for(const f of search?.results||[]){const match=basename(f).match(/^Nietzsche-(\d{2,})$/i);const url=folderUrl(f);if(match&&url)folders["0."+Number(match[1])]=url}}catch(e){if(e.status==="reauthentication_required")throw e;errors.push("Version discovery unavailable")}
+ const files=await list(REPORTS);for(const f of files){const m=basename(f).match(/^Nietzsche_(\d+)_E(\d+)_evaluation\.json$/i);if(m)(groups["0."+Number(m[1])]??=[]).push({file:f,end:Number(m[2])})}
+ const versions=[...new Set([...Object.keys(folders),...Object.keys(groups)])].sort((a,b)=>Number(a.split(".")[1])-Number(b.split(".")[1])).slice(-12);
+ const models=[];let i=0;
+ async function loadVersion(v){const m={version:v,url:folders[v],rows:[],tests:{}};const reports=(groups[v]||[]).sort((a,b)=>b.end-a.end);if(reports.length){const f=reports[0].file;try{const j=await jsonFile(f);if(String(j.version)!==v)throw new Error("Report version mismatch");m.report=report(j);m.reportUrl=fileUrl(f);m.reportModified=f.modified_time;m.rows=Array.isArray(j.rows)?j.rows.filter(x=>N(x.epoch)).slice(-150).map(r=>projectRow(r,v)):[];m.tests=projectTests(j.tests)}catch(e){if(e.status==="reauthentication_required")throw e;errors.push(v+" evaluation report unavailable")}}
+ if(m.url){try{const ff=await list(m.url),weights=ff.filter(f=>/^epoch-\d+\.(npz|pt)$/i.test(basename(f)));m.files=ff.length;m.weights=weights.length;m.latestWeight=weights.map(f=>Number(basename(f).match(/\d+/)[0])).reduce((a,b)=>Math.max(a,b),0);const run=ff.find(f=>basename(f)==="run.json");if(run){try{m.run=config(await jsonFile(run))}catch(e){errors.push(v+" run configuration unavailable")}}
+ const rowMap=new Map(m.rows.map(x=>[x.epoch,x]));const mf=ff.filter(f=>/^epoch-\d+\.json$/i.test(basename(f))&&Number(basename(f).match(/\d+/)[0])>(m.report?.end||0)).sort((a,b)=>Number(basename(b).match(/\d+/)[0])-Number(basename(a).match(/\d+/)[0])).slice(0,20);
+ // Bounded concurrent reads only for JSON metrics, never model weights.
+ for(let k=0;k<mf.length;k+=3){await Promise.all(mf.slice(k,k+3).map(async f=>{try{const j=await jsonFile(f),e=Number(basename(f).match(/\d+/)[0]);if((!j.version||String(j.version)===v)&&j.epoch===e&&N(j.loss)&&N(j.accuracy))rowMap.set(e,projectRow(j,v))}catch{errors.push(v+" epoch metadata unavailable")}}))}m.rows=[...rowMap.values()].sort((a,b)=>a.epoch-b.epoch);
+ }catch(e){if(e.status==="reauthentication_required")throw e;errors.push(v+" checkpoint folder unavailable")}}
+ models.push(m)}
+ await Promise.all(Array.from({length:Math.min(2,versions.length)},async()=>{while(i<versions.length)await loadVersion(versions[i++])}));return {status:"success",checkedAt:new Date().toISOString(),models,reportFolder:REPORTS,errors:[...new Set(errors)]}
+}
+async function handler(request,env,ctx){const u=new URL(request.url);if(request.method==="GET"){let content,mime;if(u.pathname==="/"){content=HTML;mime="text/html; charset=utf-8"}else if(u.pathname==="/style.css"){content=CSS;mime="text/css; charset=utf-8"}else if(u.pathname==="/app.js"){content=JS;mime="text/javascript; charset=utf-8"}else return new Response("Not found",{status:404});return new Response(content,{headers:{"Content-Type":mime,"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'"}})}
+ if(u.pathname!=="/api/snapshot"||request.method!=="POST")return asJSON({status:"invalid_request",message:"Not found."},404);
+ if(request.headers.get("origin")!==u.origin)return asJSON({status:"invalid_request",message:"Same-origin requests only."},403);
+ try{return asJSON(await snapshot(ctx?.props?.CONNECTORS,env))}catch(e){return asJSON({status:e.status||"upstream_error",message:bounded(e.message,220)||"Could not refresh.",connect:e.status==="reauthentication_required"},e.status==="reauthentication_required"?401:502)}}
+export default {fetch:handler};

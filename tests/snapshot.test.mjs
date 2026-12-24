@@ -1,0 +1,33 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import worker from "../dist/server/index.mjs";
+const base="https://example.invalid";
+const env={DRIVE_CONNECTOR_ID:"fixture-connector",REPORTS_FOLDER_URL:"https://drive.google.com/drive/folders/example_reports",MODEL_FOLDERS_JSON:JSON.stringify({"0.9":"https://drive.google.com/drive/folders/example_model"})};
+const success=structuredContent=>({status:"success",result:{content:[],structuredContent}});
+const binding={
+  getContext:async()=>({status:"success",connectors:[{connectorId:"fixture-connector",policy:"enabled",tools:["search","list_folder","fetch"].map(actionName=>({actionName,inputSchema:{}}))}]}),
+  invoke:async(cid,action,args)=>{
+    assert.equal(cid,"fixture-connector");
+    if(action==="search")return success({results:[]});
+    if(action==="list_folder")return success({files:args.url.endsWith("example_reports")?[{id:"report_fixture",title:"Nietzsche_09_E0010_evaluation.json",size:"1000"}]:[]});
+    if(action==="fetch")return success({b64_string:Buffer.from(JSON.stringify({version:"0.9",end:10,rows:[{epoch:7,accuracy:.5,loss:2.9,perplexity:18.2},{epoch:10,accuracy:.52,loss:2.6,perplexity:13.46,train_loss:2.4}],tests:{7:{counts:{both_correct:15},good_written:8},10:{counts:{both_correct:12},good_written:10}}})).toString("base64")});
+    throw Error("Unexpected action: "+action);
+  }
+};
+test("snapshot returns the matching checkpoint's metrics and quality scores",async()=>{
+  const res=await worker.fetch(new Request(base+"/api/snapshot",{method:"POST",headers:{origin:base}}),env,{props:{CONNECTORS:binding}});
+  assert.equal(res.status,200);
+  const m=(await res.json()).models.find(m=>m.version==="0.9");
+  assert.equal(m.rows.find(r=>r.epoch===10).accuracy,.52);
+  assert.equal(m.tests["7"].counts.both_correct,15);
+  assert.equal(m.tests["10"].counts.both_correct,12);
+  assert.equal(m.tests["10"].good_written,10);
+});
+test("cross-origin requests are forbidden",async()=>{
+  const res=await worker.fetch(new Request(base+"/api/snapshot",{method:"POST",headers:{origin:"https://other.invalid"}}),env,{});
+  assert.equal(res.status,403);
+});
+test("site page is served",async()=>{
+  const res=await worker.fetch(new Request(base+"/"),env,{});
+  assert.equal(res.status,200);assert.match(await res.text(),/Nietzsche/);
+});
