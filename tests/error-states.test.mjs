@@ -9,7 +9,7 @@ const html=await readFile(new URL("../web/index.html",import.meta.url),"utf8");
 function setup(){
  const el=()=>({hidden:false,textContent:"",innerHTML:"",style:{},className:"",classList:{items:new Set(),toggle(name,on){on?this.items.add(name):this.items.delete(name)},contains(name){return this.items.has(name)}},setAttribute(){},replaceChildren(){this.innerHTML=""}});
  const elements=new Map();const get=id=>{if(!elements.has(id))elements.set(id,el());return elements.get(id)};
- const context=vm.createContext({$:get,document:{body:el()},Date,num:x=>typeof x==="number"&&Number.isFinite(x),fmt:(x,n=3)=>typeof x==="number"?x.toFixed(n):"—",int:x=>typeof x==="number"?String(x):"—",esc:x=>String(x)});
+ const context=vm.createContext({liveReservation:null,$:get,document:{body:el()},Date,num:x=>typeof x==="number"&&Number.isFinite(x),fmt:(x,n=3)=>typeof x==="number"?x.toFixed(n):"—",int:x=>typeof x==="number"?String(x):"—",esc:x=>String(x)});
  vm.runInContext(app.slice(app.indexOf("let liveRecord="),app.indexOf("async function pollLive()")),context);
  return {get,context,paint:(record,error)=>vm.runInContext("liveRecord="+JSON.stringify(record)+";liveError="+JSON.stringify(error)+";paintLive()",context)};
 }
@@ -48,4 +48,14 @@ test("saved data and telemetry use five-second timers and avoid overlapping or h
  assert.match(app,/setInterval\(\(\)=>\{if\(!document.hidden\)refresh\(\)\},REFRESH_MS\)/);
  assert.match(app,/setInterval\(pollLive,REFRESH_MS\)/);
  assert.match(app,/if\(liveBusy\|\|document.hidden\)return/);
+});
+test("a reserved block without a matching heartbeat shows a local error and never invents live metrics",()=>{
+ const x=setup();x.context.liveReservation={start:11,end:20};
+ x.paint({status:"idle",version:"0.10"},null);
+ assert.equal(x.get("livePanel").classList.contains("liveError"),true);
+ assert.equal(x.get("liveStats").hidden,true);
+ assert.equal(x.context.document.body.classList.contains("criticalMode"),false);
+ assert.match(x.get("liveDetail").textContent,/E11–E20 is reserved/);
+ x.paint({...running,epoch_start:11,epoch_end:20},null);
+ assert.equal(x.get("liveStats").hidden,false);
 });

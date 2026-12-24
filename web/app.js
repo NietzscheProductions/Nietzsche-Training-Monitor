@@ -12,12 +12,13 @@ function best(m){return m.rows.filter(r=>num(r.loss)).reduce((a,r)=>!a||r.loss<a
 function status(m){return m.report?.training_status?.replaceAll("_"," ")|| (m.rows.length&&m.report?.end>=m.rows.at(-1).epoch?"Evaluation saved":m.latestWeight?"Checkpoint saved; evaluation pending":"Waiting for results")}
 function detail(label,value){return '<div><dt>'+esc(label)+'</dt><dd>'+esc(value??"—")+'</dd></div>'}
 async function pool(items,limit,fn){let i=0;const workers=Array.from({length:Math.min(limit,items.length)},async()=>{while(i<items.length){const x=items[i++];try{await fn(x)}catch(e){errors.push(name(x)||String(x)+": "+e.message)}}});await Promise.all(workers)}
-const REFRESH_MS=5000;let snapshotRevision=null;
+const REFRESH_MS=5000;let snapshotRevision=null,liveReservation=null;
 async function refresh(force=false){if(inflight)return;inflight=true;$("refresh").disabled=true;$("connection").className="state";$("connection").innerHTML="<i></i> Syncing";try{
  const res=await fetch("/api/snapshot",{method:"POST",headers:{"Content-Type":"application/json",...(!force&&snapshotRevision?{"X-Snapshot-Revision":snapshotRevision}:{})},body:"{}"});
  const data=await res.json();
  if(!res.ok||data.status!=="success"){let err=new Error(data.message||"Drive unavailable.");err.connect=data.connect;throw err}
  snapshotRevision=typeof data.revision==="string"?data.revision:null;
+ if(!data.unchanged)liveReservation=data.reservation||null;
  for(const m of data.models||[]){let old=models.get(m.version);if(!m.rows?.length&&old?.rows?.length){m.rows=old.rows;m.tests=old.tests;m.report=old.report;m.reportUrl=old.reportUrl;m.reportModified=old.reportModified;}models.set(m.version,m)}
  reportFolder=data.reportFolder||reportFolder; errors=data.errors||[];lastSync=new Date(data.checkedAt);$("lastSync").textContent=lastSync.toLocaleString();
  if(!selected||!models.has(selected))selected=[...models.keys()].sort(sortVersions).at(-1);if(!data.unchanged)render();
@@ -47,19 +48,23 @@ $("refresh").onclick=()=>{refresh(true);pollLive()};$("epochSelect").onchange=e=
 
 let liveRecord=null, liveBusy=false, liveError=null;
 const liveLabels={idle:"Waiting for trainer",training:"Training",evaluating:"Evaluating",saving:"Saving for review",awaiting_review:"Awaiting review",stopped:"Stopped"};
-function classifyLive(x,connectionError,now=Date.now()){
+function classifyLive(x,connectionError,now=Date.now(),reservation=null){
  const age=x?.updated_at?(now-Date.parse(x.updated_at))/1000:null;
  const active=!!x&&["training","evaluating","saving"].includes(x.status);
  const fresh=age!==null&&Number.isFinite(age)&&age>=-5&&age<=22;
  // Keep a confirmed critical stop visible even if the next poll fails.
  if(x?.status==="stopped"||x?.severity==="critical")return {severity:"critical",message:x.error_message||"Training stopped before completing. Check the trainer's error and review the existing reservation before restarting.",age,active,fresh};
- if(connectionError)return {severity:"error",message:"Live telemetry unavailable: "+connectionError,age,active,fresh};
+ const reserved=reservation&&Number.isInteger(reservation.start)&&Number.isInteger(reservation.end)&&reservation.end>=reservation.start&&reservation.start>0;
+ const matchingHeartbeat=x&&x.epoch_start===reservation?.start&&x.epoch_end===reservation?.end&&fresh;
+ const reserveNotice=reserved?"Training block E"+reservation.start+"–E"+reservation.end+" is reserved, but an active process is not independently confirmed. ":"";
+ if(connectionError)return {severity:"error",message:reserveNotice+"Live telemetry unavailable: "+connectionError,age,active,fresh};
+ if(reserved&&!matchingHeartbeat&&(!x||x.status==="idle"||active))return {severity:"error",message:reserveNotice+"No fresh heartbeat from this block. Live step, loss and resource usage are unavailable; check the existing trainer, not a second run.",age,active,fresh};
  if(x?.status==="error"||x?.severity==="error")return {severity:"error",message:x.error_message||"The trainer reported an error. Check the current run.",age,active,fresh};
  if(active&&!fresh)return {severity:"error",message:"Heartbeat lost. No fresh trainer data has arrived within 22 seconds. Check the automatic trainer or its connection.",age,active,fresh};
  return {severity:"normal",message:"",age,active,fresh};
 }
 function paintLive(){
- const x=liveRecord,{severity,message,age,active,fresh}=classifyLive(x,liveError);
+ const x=liveRecord,{severity,message,age,active,fresh}=classifyLive(x,liveError,Date.now(),liveReservation);
  const error=severity!=="normal",critical=severity==="critical";
  $("livePanel").classList.toggle("liveError",error);
  $("livePanel").classList.toggle("liveCritical",critical);

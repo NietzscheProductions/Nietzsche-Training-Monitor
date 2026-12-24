@@ -54,6 +54,7 @@ async function snapshot(binding, env, priorRevision=""){
  }
  async function jsonFile(f){if(Number(f.size)>1200000)throw new AppError("tool_error","JSON report exceeds the read limit.");const url=fileUrl(f);if(!url)throw new AppError("tool_error","Invalid report identifier.");const r=await invoke("fetch",{url,download_raw_file:true,include_base64:true});if(r?.b64_string){const bytes=Uint8Array.from(atob(r.b64_string),c=>c.charCodeAt(0));return JSON.parse(new TextDecoder().decode(bytes))}if(typeof r?.content==="string"&&r.content)return JSON.parse(r.content);throw new AppError("tool_error","JSON metrics are unavailable.")}
  const errors=[],folders={...KNOWN},groups={};let search;
+ const readyFolder=env?.TRAINER_RESERVATIONS_FOLDER_URL;
  try{search=await invoke("search",{query:"Nietzsche-",item_type:"folder",topn:100});for(const f of search?.results||[]){const match=basename(f).match(/^Nietzsche-(\d{2,})$/i);const url=folderUrl(f);if(match&&url)folders["0."+Number(match[1])]=url}}catch(e){if(e.status==="reauthentication_required")throw e;errors.push("Version discovery unavailable")}
  const files=await list(REPORTS);if(files.partial)errors.push("Report folder listing may be incomplete");for(const f of files){const m=basename(f).match(/^Nietzsche_(\d+)_E(\d+)_evaluation\.json$/i);if(m)(groups["0."+Number(m[1])]??=[]).push({file:f,end:Number(m[2])})}
  const versions=[...new Set([...Object.keys(folders),...Object.keys(groups)])].sort((a,b)=>Number(a.split(".")[1])-Number(b.split(".")[1])).slice(-12);
@@ -62,11 +63,28 @@ async function snapshot(binding, env, priorRevision=""){
  await Promise.all(Array.from({length:Math.min(2,versions.length)},async()=>{while(fi<versions.length){const v=versions[fi++];if(folders[v]){try{inventories.set(v,await list(folders[v]))}catch(e){if(e.status==="reauthentication_required")throw e;errors.push(v+" checkpoint folder unavailable")}}}}));
  const fileStamp=f=>[String(f.id||""),basename(f),String(f.modified_time||f.updated_at||""),String(f.size||"")];
  const sortedStamps=items=>items.map(fileStamp).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
- const fingerprint=JSON.stringify([!!files.partial,sortedStamps(files),versions.map(v=>[v,folders[v]||null,inventories.has(v)?[!!inventories.get(v).partial,sortedStamps(inventories.get(v))]:null]),[...errors].sort()]);
+ // A reservation is evidence of an authorized block, not evidence of a running process.
+ let reservationCandidate=null,reservation=null;
+ if(typeof readyFolder==="string"&&/^https:\/\/drive\.google\.com\/drive\/folders\/[\w-]+$/.test(readyFolder)){
+  try{
+   const records=await list(readyFolder);
+   const latestReportEnd=Math.max(0,...(groups["0.10"]||[]).map(r=>r.end));
+   const newer=records.map(f=>({file:f,end:Number(basename(f).match(/^Nietzsche_10_E(\d+)_started\.json$/i)?.[1])})).filter(r=>Number.isInteger(r.end)&&r.end>latestReportEnd).sort((a,b)=>b.end-a.end);
+   if(newer.length&&newer.filter(r=>r.end===newer[0].end).length===1)reservationCandidate=newer[0];
+  }catch(e){if(e.status==="reauthentication_required")throw e;errors.push("Trainer reservation unavailable")}
+ }
+ const fingerprint=JSON.stringify([reservationCandidate?fileStamp(reservationCandidate.file):null,!!files.partial,sortedStamps(files),versions.map(v=>[v,folders[v]||null,inventories.has(v)?[!!inventories.get(v).partial,sortedStamps(inventories.get(v))]:null]),[...errors].sort()]);
  const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(fingerprint));
  const revision=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,"0")).join("");
  const initialErrorCount=errors.length;
  if(priorRevision===revision)return {status:"success",unchanged:true,revision,checkedAt:new Date().toISOString(),errors:[...new Set(errors)]};
+ if(reservationCandidate){
+  try{const {file,end}=reservationCandidate;const j=await jsonFile(file);
+   if(j?.version==="0.10"&&j.end===end&&j.start===end-9&&typeof j.run==="string"&&j.run.length>0){
+    reservation={version:"0.10",start:j.start,end:j.end,reservedAt:typeof file.modified_time==="string"?file.modified_time:undefined};
+   }else errors.push("Trainer reservation could not be verified");
+  }catch(e){if(e.status==="reauthentication_required")throw e;errors.push("Trainer reservation could not be read")}
+ }
  const models=[];let i=0;
  async function loadVersion(v){const m={version:v,url:folders[v],rows:[],tests:{}};const reports=(groups[v]||[]).sort((a,b)=>b.end-a.end);if(reports.length){const f=reports[0].file;try{const j=await jsonFile(f);if(String(j.version)!==v)throw new Error("Report version mismatch");m.report=report(j);m.reportUrl=fileUrl(f);m.reportModified=f.modified_time;m.rows=Array.isArray(j.rows)?j.rows.filter(x=>N(x.epoch)).slice(-150).map(r=>projectRow(r,v)):[];m.tests=projectTests(j.tests)}catch(e){if(e.status==="reauthentication_required")throw e;errors.push(v+" evaluation report unavailable")}}
  if(m.url&&inventories.has(v)){try{const ff=inventories.get(v),weights=ff.filter(f=>/^epoch-\d+\.(npz|pt)$/i.test(basename(f)));m.files=ff.length;m.inventoryPartial=!!ff.partial;m.weights=weights.length;m.latestWeight=weights.map(f=>Number(basename(f).match(/\d+/)[0])).reduce((a,b)=>Math.max(a,b),0);const run=ff.find(f=>basename(f)==="run.json");if(run){try{m.run=config(await jsonFile(run))}catch(e){errors.push(v+" run configuration unavailable")}}
@@ -75,7 +93,7 @@ async function snapshot(binding, env, priorRevision=""){
  for(let k=0;k<mf.length;k+=3){await Promise.all(mf.slice(k,k+3).map(async f=>{try{const j=await jsonFile(f),e=Number(basename(f).match(/\d+/)[0]);if((!j.version||String(j.version)===v)&&j.epoch===e&&N(j.loss)&&N(j.accuracy))rowMap.set(e,projectRow(j,v))}catch{errors.push(v+" epoch metadata unavailable")}}))}m.rows=[...rowMap.values()].sort((a,b)=>a.epoch-b.epoch);
  }catch(e){if(e.status==="reauthentication_required")throw e;errors.push(v+" checkpoint folder unavailable")}}
  models.push(m)}
- await Promise.all(Array.from({length:Math.min(2,versions.length)},async()=>{while(i<versions.length)await loadVersion(versions[i++])}));return {status:"success",checkedAt:new Date().toISOString(),models,reportFolder:REPORTS,revision:errors.length===initialErrorCount?revision:null,errors:[...new Set(errors)]}
+ await Promise.all(Array.from({length:Math.min(2,versions.length)},async()=>{while(i<versions.length)await loadVersion(versions[i++])}));return {status:"success",checkedAt:new Date().toISOString(),models,reservation,reportFolder:REPORTS,revision:errors.length===initialErrorCount?revision:null,errors:[...new Set(errors)]}
 }
 async function liveTelemetry(binding,env){
  const {connectorId}=privateConfig(env), url=env?.LIVE_TELEMETRY_URL;

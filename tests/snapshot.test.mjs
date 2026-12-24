@@ -74,3 +74,13 @@ test("saturated inventory uses advertised pagination and confirms a complete cou
  const r=await worker.fetch(new Request(base+"/api/snapshot",{method:"POST",headers:{origin:base}}),env,{props:{CONNECTORS:b}});
  const m=(await r.json()).models.find(m=>m.version==="0.9");assert.equal(pageCalls,2);assert.equal(m.inventoryPartial,false);assert.equal(m.weights,120);assert.equal(m.latestWeight,120);
 });
+test("only a verified newer reservation is projected, without claiming active execution",async()=>{
+ const e={...env,TRAINER_RESERVATIONS_FOLDER_URL:"https://drive.google.com/drive/folders/reservation_fixture"};
+ const b={...binding,invoke:async(cid,action,args)=>{
+  if(action==="fetch"&&args.url.endsWith("reservation_fixture"))return success({content:JSON.stringify({files:[{id:"reservation_file",title:"Nietzsche_10_E0020_started.json",modified_time:"2026-12-24T12:00:00Z"}]})});
+  if(action==="fetch"&&args.url.includes("/reservation_file/"))return success({b64_string:Buffer.from(JSON.stringify({version:"0.10",start:11,end:20,run:"fixture-run-id"})).toString("base64")});
+  return binding.invoke(cid,action,args);
+ }};
+ const r=await worker.fetch(new Request(base+"/api/snapshot",{method:"POST",headers:{origin:base}}),e,{props:{CONNECTORS:b}});
+ const j=await r.json();assert.equal(j.status,"success");assert.deepEqual(j.reservation,{version:"0.10",start:11,end:20,reservedAt:"2026-12-24T12:00:00Z"});assert.equal(j.reservation.run,undefined);
+});
