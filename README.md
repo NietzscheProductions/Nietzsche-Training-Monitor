@@ -57,3 +57,5 @@ When a folder reaches the fetch action's 100-entry limit, advertised pagination 
 The live file may be supplied by a scheduled trainer or notebook using its existing authorized Drive connection. The dashboard distinguishes an idle runner, a fresh heartbeat, a stale feed and a confirmed trainer error. Never run a second session just to update the monitor.
 
 Optional `TRAINER_RESERVATIONS_FOLDER_URL` can be configured server-side to read the existing private run reservations. An unfinished reservation with no matching heartbeat is an error, not proof that the trainer is running. No live step or loss is estimated.
+
+Observed steps per second uses either reported measurements or successive actual step samples from the same epoch and opaque run key. CPU and RAM require real runner-side samples; unavailable values are labeled rather than estimated.

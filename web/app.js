@@ -47,6 +47,17 @@ function render(){const versions=[...models.keys()].sort(sortVersions);$("versio
 $("refresh").onclick=()=>{refresh(true);pollLive()};$("epochSelect").onchange=e=>selectEpoch(e.target.value);render();refresh();setInterval(()=>{if(!document.hidden)refresh()},REFRESH_MS);document.addEventListener("visibilitychange",()=>{if(!document.hidden&&(!lastSync||Date.now()-lastSync>=REFRESH_MS))refresh()});
 
 let liveRecord=null, liveBusy=false, liveError=null;
+ let stepObservation=null,observedStepRate=null;
+ function observeStepRate(x){
+  if(!x?.run_key||!num(x.epoch)||!num(x.step)||!num(x.steps)||x.step<0||x.step>x.steps){stepObservation=null;observedStepRate=null;return}
+  const time=Date.parse(x.updated_at);if(!Number.isFinite(time))return;
+  const key=x.run_key+":"+x.epoch;
+  if(!stepObservation||stepObservation.key!==key||x.step<stepObservation.step){stepObservation={key,step:x.step,time};observedStepRate=num(x.steps_per_second)?x.steps_per_second:null;return}
+  if(num(x.steps_per_second))observedStepRate=x.steps_per_second;
+  else if(x.status==="training"&&x.step>stepObservation.step&&time>stepObservation.time)observedStepRate=(x.step-stepObservation.step)/((time-stepObservation.time)/1000);
+  if(x.step>stepObservation.step&&time>stepObservation.time)stepObservation={key,step:x.step,time};
+ }
+
 const liveLabels={idle:"Waiting for trainer",training:"Training",evaluating:"Evaluating",saving:"Saving for review",awaiting_review:"Awaiting review",stopped:"Stopped"};
 function classifyLive(x,connectionError,now=Date.now(),reservation=null){
  const age=x?.updated_at?(now-Date.parse(x.updated_at))/1000:null;
@@ -86,14 +97,18 @@ function paintLive(){
  $("liveDetail").textContent=!x||x.status==="idle"?(x?.updated_at?"Between training blocks. Last reported trainer measurements are below.":"Waiting for the automatic trainer to publish its first heartbeat. No second training session is needed."):"Nietzsche "+x.version+" · "+(x.device||"Device not reported")+" · "+(liveLabels[x.status]||"Unknown");
  const progress=x&&num(x.step)&&num(x.steps)&&x.steps>0?100*Math.min(1,x.step/x.steps):0;
  $("liveBar").style.width=progress.toFixed(1)+"%";$("liveProgress").setAttribute("aria-label","Current epoch progress "+progress.toFixed(0)+" percent");
- const fields=x?[["Epoch",num(x.epoch)?x.epoch+" / "+(x.epoch_end??"—"):"—"],["Step",num(x.step)?int(x.step)+" / "+int(x.steps):"—"],["Mean training loss",fmt(x.train_loss,4)],["Steps/sec",fmt(x.steps_per_second,2)],["CPU",num(x.cpu_percent)?fmt(x.cpu_percent,1)+"%":"—"],["RAM",num(x.ram_percent)?fmt(x.ram_percent,1)+"%":"—"],["Elapsed",num(x.elapsed_seconds)?Math.floor(x.elapsed_seconds/60)+"m "+Math.floor(x.elapsed_seconds%60)+"s":"—"],["Last saved epoch",int(x.last_saved_epoch)],["Last scored epoch",int(x.last_evaluated_epoch)]]:[];
+ const rate=num(x?.steps_per_second)?x.steps_per_second:observedStepRate;
+ const savedModel=typeof models!=="undefined"&&x?models.get(x.version):null;
+ const savedEpoch=num(x?.last_saved_epoch)?x.last_saved_epoch:savedModel?.latestWeight;
+ const scoredEpoch=num(x?.last_evaluated_epoch)?x.last_evaluated_epoch:savedModel?.report?.end;
+ const fields=x?[["Epoch",num(x.epoch)?x.epoch+" / "+(x.epoch_end??"—"):"Waiting for run"],["Step",num(x.step)?int(x.step)+" / "+int(x.steps):"Waiting for steps"],["Mean training loss",num(x.train_loss)?fmt(x.train_loss,4):"Not reported"],["Observed steps/sec",num(rate)?fmt(rate,2):x.status==="training"?"Collecting samples":"Not reported"],["CPU usage",num(x.cpu_percent)?fmt(x.cpu_percent,1)+"%":"Not reported"],["RAM usage",num(x.ram_percent)?fmt(x.ram_percent,1)+"%":"Not reported"],["Elapsed",num(x.elapsed_seconds)?Math.floor(x.elapsed_seconds/60)+"m "+Math.floor(x.elapsed_seconds%60)+"s":"Not reported"],[num(x.last_saved_epoch)?"Last saved epoch":"Last observed saved epoch",num(savedEpoch)?int(savedEpoch):"Not reported"],[num(x.last_evaluated_epoch)?"Last scored epoch":"Last verified report epoch",num(scoredEpoch)?int(scoredEpoch):"Awaiting evaluation"]]:[];
  $("liveStats").innerHTML=fields.map(([k,v])=>'<div><span>'+esc(k)+'</span><strong>'+esc(v)+'</strong></div>').join("");
  $("liveUpdated").textContent=age===null?"No heartbeat yet · checks every 5 seconds":'Last heartbeat '+Math.max(0,Math.floor(age))+'s ago · actual trainer measurements, not validation results';
 }
 async function pollLive(){
  if(liveBusy||document.hidden)return;liveBusy=true;
  try{const r=await fetch("/api/live",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
- const j=await r.json();if(!r.ok||j.status!=="success")throw Error(j.message||"Live telemetry unavailable.");liveRecord=j.heartbeat;liveError=null;
+ const j=await r.json();if(!r.ok||j.status!=="success")throw Error(j.message||"Live telemetry unavailable.");liveRecord=j.heartbeat;observeStepRate(liveRecord);liveError=null;
  }catch(e){liveError=e.message||"No connection";}finally{liveBusy=false;paintLive()}
 }
 pollLive();setInterval(pollLive,REFRESH_MS);setInterval(paintLive,1000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)pollLive()});

@@ -107,12 +107,15 @@ async function liveTelemetry(binding,env){
  else if(typeof raw?.content==="string"&&raw.content.length<15000)j=JSON.parse(raw.content);
  if(j?.schema!==1||!/^0\.\d+$/.test(j.version)||!["idle","training","evaluating","saving","awaiting_review","stopped","error"].includes(j.status))throw new AppError("invalid_telemetry","No valid trainer heartbeat.");
  const heartbeat={version:j.version,status:j.status};
+ if(typeof j.run_id==="string"&&j.run_id.length>0&&j.run_id.length<=160){
+  const key=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(j.run_id));heartbeat.run_key=Array.from(new Uint8Array(key).slice(0,12),n=>n.toString(16).padStart(2,"0")).join("");
+ }
  const errorMessages={training_failed:"The training process failed. Check the training task error before restarting.",checkpoint_integrity:"Checkpoint integrity verification failed. Stop and review the checkpoint.",save_failed:"The trainer could not verify its private save. Do not start another run.",connection:"The trainer lost its telemetry connection.",runtime_error:"The trainer reported a runtime error.",interrupted:"Training was interrupted before completion."};
  if(j.status==="stopped"){heartbeat.severity="critical";heartbeat.error_message=errorMessages[j.error_code]||"Training stopped before completing. Check the trainer's error and review the existing reservation before restarting."}
  else if(j.status==="error"){heartbeat.severity=["training_failed","checkpoint_integrity","save_failed"].includes(j.error_code)||j.severity==="critical"?"critical":"error";heartbeat.error_message=errorMessages[j.error_code]||"The trainer reported an error. Check the current run."}
  if(typeof j.updated_at==="string"&&Number.isFinite(Date.parse(j.updated_at)))heartbeat.updated_at=new Date(j.updated_at).toISOString();
  if(j.device==="CPU"||j.device==="GPU")heartbeat.device=j.device;
- for(const k of ["epoch","epoch_start","epoch_end","step","steps","train_loss","steps_per_second","last_saved_epoch","last_evaluated_epoch","elapsed_seconds","cpu_percent","ram_percent"])if(N(j[k])&&j[k]>=0)heartbeat[k]=j[k];
+ for(const k of ["epoch","epoch_start","epoch_end","step","steps","train_loss","steps_per_second","last_saved_epoch","last_evaluated_epoch","elapsed_seconds","cpu_percent","ram_percent"])if(N(j[k])&&j[k]>=0&&(!["cpu_percent","ram_percent"].includes(k)||j[k]<=100))heartbeat[k]=j[k];
  return {status:"success",heartbeat,checkedAt:new Date().toISOString()};
 }
 async function handler(request,env,ctx){const u=new URL(request.url);if(request.method==="GET"){let content,mime;if(u.pathname==="/"){content=HTML;mime="text/html; charset=utf-8"}else if(u.pathname==="/style.css"){content=CSS;mime="text/css; charset=utf-8"}else if(u.pathname==="/app.js"){content=JS;mime="text/javascript; charset=utf-8"}else return new Response("Not found",{status:404});return new Response(content,{headers:{"Content-Type":mime,"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'"}})}

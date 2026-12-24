@@ -59,3 +59,12 @@ test("a reserved block without a matching heartbeat shows a local error and neve
  x.paint({...running,epoch_start:11,epoch_end:20},null);
  assert.equal(x.get("liveStats").hidden,false);
 });
+test("speed uses two real samples from the same run and epoch; missing CPU/RAM are explicit",()=>{
+ const x=setup();
+ const a={...running,run_key:"run-a",step:1,steps:111,updated_at:new Date(Date.now()-5000).toISOString()};
+ const b={...a,step:41,updated_at:new Date(Date.parse(a.updated_at)+5000).toISOString()};
+ vm.runInContext("observeStepRate("+JSON.stringify(a)+");observeStepRate("+JSON.stringify(b)+")",x.context);
+ x.paint(b,null);assert.match(x.get("liveStats").innerHTML,/8\.00/);assert.match(x.get("liveStats").innerHTML,/CPU usage<\/span><strong>Not reported/);assert.match(x.get("liveStats").innerHTML,/RAM usage<\/span><strong>Not reported/);
+ const next={...b,epoch:b.epoch+1,step:1};
+ vm.runInContext("observeStepRate("+JSON.stringify(next)+")",x.context);x.paint(next,null);assert.match(x.get("liveStats").innerHTML,/Collecting samples/);
+});
