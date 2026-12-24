@@ -52,10 +52,10 @@ function classifyLive(x,connectionError,now=Date.now()){
  const active=!!x&&["training","evaluating","saving"].includes(x.status);
  const fresh=age!==null&&Number.isFinite(age)&&age>=-5&&age<=22;
  // Keep a confirmed critical stop visible even if the next poll fails.
- if(x?.status==="stopped"||x?.severity==="critical")return {severity:"critical",message:x.error_message||"Training stopped before completing. Check the Colab error and review the existing reservation before restarting.",age,active,fresh};
+ if(x?.status==="stopped"||x?.severity==="critical")return {severity:"critical",message:x.error_message||"Training stopped before completing. Check the trainer's error and review the existing reservation before restarting.",age,active,fresh};
  if(connectionError)return {severity:"error",message:"Live telemetry unavailable: "+connectionError,age,active,fresh};
  if(x?.status==="error"||x?.severity==="error")return {severity:"error",message:x.error_message||"The trainer reported an error. Check the current run.",age,active,fresh};
- if(active&&!fresh)return {severity:"error",message:"Heartbeat lost. No fresh trainer data has arrived within 22 seconds. Check the running notebook or connection.",age,active,fresh};
+ if(active&&!fresh)return {severity:"error",message:"Heartbeat lost. No fresh trainer data has arrived within 22 seconds. Check the automatic trainer or its connection.",age,active,fresh};
  return {severity:"normal",message:"",age,active,fresh};
 }
 function paintLive(){
@@ -67,7 +67,7 @@ function paintLive(){
  $("criticalBanner").hidden=!critical;
  $("criticalBanner").textContent=critical?"CRITICAL TRAINER ERROR — "+message:"";
  $("liveBadge").className="tag "+(error?"error":active&&fresh?"good":"");
- $("liveBadge").textContent=critical?"CRITICAL ERROR":error?"ERROR":!x?"Waiting for heartbeat":liveLabels[x.status]||"Unknown";
+ $("liveBadge").textContent=critical?"CRITICAL ERROR":error?"ERROR":!x?"Waiting for heartbeat":x.status==="idle"&&x.updated_at?"Between training blocks":liveLabels[x.status]||"Unknown";
  $("liveProgress").hidden=error;
  $("liveStats").hidden=error;
  $("liveUpdated").hidden=error;
@@ -78,10 +78,10 @@ function paintLive(){
   $("liveUpdated").textContent="";
   return;
  }
- $("liveDetail").textContent=!x||x.status==="idle"?"Start the live-enabled notebook to receive actual training steps.":"Nietzsche "+x.version+" · "+(x.device||"Device not reported")+" · "+(liveLabels[x.status]||"Unknown");
+ $("liveDetail").textContent=!x||x.status==="idle"?(x?.updated_at?"Between training blocks. Last reported trainer measurements are below.":"Waiting for the automatic trainer to publish its first heartbeat. No second training session is needed."):"Nietzsche "+x.version+" · "+(x.device||"Device not reported")+" · "+(liveLabels[x.status]||"Unknown");
  const progress=x&&num(x.step)&&num(x.steps)&&x.steps>0?100*Math.min(1,x.step/x.steps):0;
  $("liveBar").style.width=progress.toFixed(1)+"%";$("liveProgress").setAttribute("aria-label","Current epoch progress "+progress.toFixed(0)+" percent");
- const fields=x?[["Epoch",num(x.epoch)?x.epoch+" / "+(x.epoch_end??"—"):"—"],["Step",num(x.step)?int(x.step)+" / "+int(x.steps):"—"],["Mean training loss",fmt(x.train_loss,4)],["Steps/sec",fmt(x.steps_per_second,2)],["CPU",num(x.cpu_percent)?fmt(x.cpu_percent,1)+"%":"—"],["RAM",num(x.ram_percent)?fmt(x.ram_percent,1)+"%":"—"],["Elapsed",num(x.elapsed_seconds)?Math.floor(x.elapsed_seconds/60)+"m "+Math.floor(x.elapsed_seconds%60)+"s":"—"],["Last scored epoch",int(x.last_evaluated_epoch)]]:[];
+ const fields=x?[["Epoch",num(x.epoch)?x.epoch+" / "+(x.epoch_end??"—"):"—"],["Step",num(x.step)?int(x.step)+" / "+int(x.steps):"—"],["Mean training loss",fmt(x.train_loss,4)],["Steps/sec",fmt(x.steps_per_second,2)],["CPU",num(x.cpu_percent)?fmt(x.cpu_percent,1)+"%":"—"],["RAM",num(x.ram_percent)?fmt(x.ram_percent,1)+"%":"—"],["Elapsed",num(x.elapsed_seconds)?Math.floor(x.elapsed_seconds/60)+"m "+Math.floor(x.elapsed_seconds%60)+"s":"—"],["Last saved epoch",int(x.last_saved_epoch)],["Last scored epoch",int(x.last_evaluated_epoch)]]:[];
  $("liveStats").innerHTML=fields.map(([k,v])=>'<div><span>'+esc(k)+'</span><strong>'+esc(v)+'</strong></div>').join("");
  $("liveUpdated").textContent=age===null?"No heartbeat yet · checks every 5 seconds":'Last heartbeat '+Math.max(0,Math.floor(age))+'s ago · actual trainer measurements, not validation results';
 }

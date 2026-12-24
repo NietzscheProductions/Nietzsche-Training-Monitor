@@ -53,3 +53,5 @@ Folder contents use the Drive fetch action's bounded folder JSON response, so th
 Both saved reports and live telemetry check every five seconds while the dashboard is visible. Saved reports are downloaded again only when a fresh folder inventory differs; manual Refresh forces a full read. Polls never overlap.
 
 When a folder reaches the fetch action's 100-entry limit, advertised pagination is used if available; otherwise displayed checkpoint counts are marked as lower bounds. Evaluation reports remain independently available.
+
+The live file may be supplied by a scheduled trainer or notebook using its existing authorized Drive connection. The dashboard distinguishes an idle runner, a fresh heartbeat, a stale feed and a confirmed trainer error. Never run a second session just to update the monitor.
