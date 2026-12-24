@@ -12,13 +12,15 @@ function best(m){return m.rows.filter(r=>num(r.loss)).reduce((a,r)=>!a||r.loss<a
 function status(m){return m.report?.training_status?.replaceAll("_"," ")|| (m.rows.length&&m.report?.end>=m.rows.at(-1).epoch?"Evaluation saved":m.latestWeight?"Checkpoint saved; evaluation pending":"Waiting for results")}
 function detail(label,value){return '<div><dt>'+esc(label)+'</dt><dd>'+esc(value??"—")+'</dd></div>'}
 async function pool(items,limit,fn){let i=0;const workers=Array.from({length:Math.min(limit,items.length)},async()=>{while(i<items.length){const x=items[i++];try{await fn(x)}catch(e){errors.push(name(x)||String(x)+": "+e.message)}}});await Promise.all(workers)}
-async function refresh(){if(inflight)return;inflight=true;$("refresh").disabled=true;$("connection").className="state";$("connection").innerHTML="<i></i> Syncing";try{
- const res=await fetch("/api/snapshot",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+const REFRESH_MS=5000;let snapshotRevision=null;
+async function refresh(force=false){if(inflight)return;inflight=true;$("refresh").disabled=true;$("connection").className="state";$("connection").innerHTML="<i></i> Syncing";try{
+ const res=await fetch("/api/snapshot",{method:"POST",headers:{"Content-Type":"application/json",...(!force&&snapshotRevision?{"X-Snapshot-Revision":snapshotRevision}:{})},body:"{}"});
  const data=await res.json();
  if(!res.ok||data.status!=="success"){let err=new Error(data.message||"Drive unavailable.");err.connect=data.connect;throw err}
+ snapshotRevision=typeof data.revision==="string"?data.revision:null;
  for(const m of data.models||[]){let old=models.get(m.version);if(!m.rows?.length&&old?.rows?.length){m.rows=old.rows;m.tests=old.tests;m.report=old.report;m.reportUrl=old.reportUrl;m.reportModified=old.reportModified;}models.set(m.version,m)}
- reportFolder=data.reportFolder||null; errors=data.errors||[];lastSync=new Date(data.checkedAt);$("lastSync").textContent=lastSync.toLocaleString();
- if(!selected||!models.has(selected))selected=[...models.keys()].sort(sortVersions).at(-1);render();
+ reportFolder=data.reportFolder||reportFolder; errors=data.errors||[];lastSync=new Date(data.checkedAt);$("lastSync").textContent=lastSync.toLocaleString();
+ if(!selected||!models.has(selected))selected=[...models.keys()].sort(sortVersions).at(-1);if(!data.unchanged)render();
  $("connection").className=errors.length?"state error":"state live";$("connection").innerHTML="<i></i> "+(errors.length?"Partial sync":"Drive connected");
  $("notice").className="notice "+(errors.length?"warning":"good");$("notice").textContent=errors.length?"Some sources could not be refreshed. Available records are shown; missing or older data is not estimated. "+errors.slice(0,3).join(" / "):"Showing latest saved reports and checkpoint metrics. Live trainer activity appears separately above.";
  }catch(e){$("connection").className="state error";$("connection").innerHTML="<i></i> Sync unavailable";$("notice").className="notice warning";$("notice").textContent="Unable to refresh Google Drive. "+(lastSync?"Previously loaded results are stale. ":"")+e.message;if(e.connect){const a=document.createElement("a");a.href="/signin-with-chatgpt?return_to=/";a.target="_top";a.textContent=" Connect Google Drive";$("notice").append(a)}render()}finally{inflight=false;$("refresh").disabled=false}}
@@ -41,7 +43,7 @@ function render(){const versions=[...models.keys()].sort(sortVersions);$("versio
  const t=testFor(m,epoch);$("testLabel").textContent=t?"Epoch "+epoch:"No test recorded";$("tests").innerHTML=Array.isArray(t?.items)?t.items.map(i=>'<div class="answer"><strong>'+esc(i.question||"Question")+'</strong><p>Expected: '+esc(i.key||"—")+' · response: '+esc(i.generated||"—")+'</p><span class="badge">Original margin '+fmt(i.original_margin)+' · Reverse margin '+fmt(i.reverse_margin)+' · Written: <b class="'+(i.good_written===true?"yes":i.good_written===false?"no":"")+'">'+(i.good_written===true?"Pass":i.good_written===false?"Fail":"Not scored")+'</b></span></div>').join(""):'<div class="empty">No detailed question evaluation saved for this checkpoint.</div>';
  $("sourceLinks").innerHTML=[m.reportUrl?['Evaluation report',m.reportUrl]:null,m.url?['Checkpoint folder',m.url]:null,reportFolder?['All evaluation reports',reportFolder]:null].filter(Boolean).map(([label,url])=>safeUrl(url)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(url)+'">'+esc(label)+'</a>':"").join(" · ");
 }
-$("refresh").onclick=refresh;$("epochSelect").onchange=e=>selectEpoch(e.target.value);render();refresh();setInterval(()=>{if(!document.hidden)refresh()},60000);document.addEventListener("visibilitychange",()=>{if(!document.hidden&&(!lastSync||Date.now()-lastSync>60000))refresh()});
+$("refresh").onclick=()=>{refresh(true);pollLive()};$("epochSelect").onchange=e=>selectEpoch(e.target.value);render();refresh();setInterval(()=>{if(!document.hidden)refresh()},REFRESH_MS);document.addEventListener("visibilitychange",()=>{if(!document.hidden&&(!lastSync||Date.now()-lastSync>=REFRESH_MS))refresh()});
 
 let liveRecord=null, liveBusy=false, liveError=null;
 const liveLabels={idle:"Waiting for trainer",training:"Training",evaluating:"Evaluating",saving:"Saving for review",awaiting_review:"Awaiting review",stopped:"Stopped"};
@@ -89,4 +91,4 @@ async function pollLive(){
  const j=await r.json();if(!r.ok||j.status!=="success")throw Error(j.message||"Live telemetry unavailable.");liveRecord=j.heartbeat;liveError=null;
  }catch(e){liveError=e.message||"No connection";}finally{liveBusy=false;paintLive()}
 }
-pollLive();setInterval(pollLive,5000);setInterval(paintLive,1000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)pollLive()});
+pollLive();setInterval(pollLive,REFRESH_MS);setInterval(paintLive,1000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)pollLive()});

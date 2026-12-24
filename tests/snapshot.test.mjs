@@ -43,3 +43,15 @@ test("only bounded private heartbeat metrics are returned",async()=>{
 test("live endpoint refuses cross-origin access",async()=>{
  const res=await worker.fetch(new Request(base+"/api/live",{method:"POST",headers:{origin:"https://other.invalid"}}),env,{});assert.equal(res.status,403);
 });
+test("five-second inventory polling does not re-download unchanged report files",async()=>{
+ let reportReads=0, modified="2026-12-24T12:00:00Z";
+ const b={...binding,invoke:async(cid,action,args)=>{
+  if(action==="fetch"&&args.url.endsWith("example_reports"))return success({content:JSON.stringify({files:[{id:"report_fixture",title:"Nietzsche_09_E0010_evaluation.json",size:"1000",modified_time:modified}]})});
+  if(action==="fetch"&&args.download_raw_file)reportReads++;
+  return binding.invoke(cid,action,args);
+ }};
+ const make=(rev)=>worker.fetch(new Request(base+"/api/snapshot",{method:"POST",headers:{origin:base,...(rev?{"X-Snapshot-Revision":rev}:{})}}),env,{props:{CONNECTORS:b}});
+ const one=await (await make()).json();assert.equal(one.status,"success");assert.match(one.revision,/^[0-9a-f]{64}$/);const before=reportReads;assert.ok(before>0);
+ const two=await (await make(one.revision)).json();assert.equal(two.unchanged,true);assert.equal(reportReads,before);
+ modified="2026-12-24T12:00:05Z";const three=await (await make(one.revision)).json();assert.equal(three.unchanged,undefined);assert.notEqual(three.revision,one.revision);assert.ok(reportReads>before);
+});

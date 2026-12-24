@@ -41,3 +41,11 @@ test("worker projects confirmed stopped/critical and normal errors safely",async
   const j=await r.json();assert.equal(r.status,200);assert.equal(j.heartbeat.severity,expected);assert.ok(j.heartbeat.error_message);assert.equal(j.heartbeat.raw_secret,undefined);
  }
 });
+test("saved data and telemetry use five-second timers and avoid overlapping or hidden-tab refreshes",()=>{
+ assert.match(html,/Refreshes every 5 seconds while open/);
+ assert.match(app,/const REFRESH_MS=5000/);
+ assert.match(app,/async function refresh\(force=false\)\{if\(inflight\)return/);
+ assert.match(app,/setInterval\(\(\)=>\{if\(!document.hidden\)refresh\(\)\},REFRESH_MS\)/);
+ assert.match(app,/setInterval\(pollLive,REFRESH_MS\)/);
+ assert.match(app,/if\(liveBusy\|\|document.hidden\)return/);
+});

@@ -1,6 +1,6 @@
 # Nietzsche Training Monitor
 
-A read-only, responsive dashboard for model training and evaluation. It charts validation and training loss, next-token accuracy, perplexity, paired and written evaluations, model comparisons and checkpoint history. It refreshes from stored training records every 60 seconds while the page is open.
+A read-only, responsive dashboard for model training and evaluation. It charts validation and training loss, next-token accuracy, perplexity, paired and written evaluations, model comparisons and checkpoint history. It refreshes from stored training records every five seconds while the page is open.
 
 This repository is the **public source code only**. The deployed monitor, connected Google Drive account, actual reports, checkpoint files, private resource identifiers and credentials are not included.
 
@@ -49,3 +49,5 @@ The repository root contains a public launch page that directs authorized visito
 Ordinary telemetry errors and stale active heartbeats display a red error-only telemetry panel. A reported unexpected stop or critical trainer failure applies a red theme across the page and hides unreliable live metrics; the last confirmed critical state remains visible through connection failures until the trainer reports a new healthy state.
 
 Folder contents use the Drive fetch action's bounded folder JSON response, so the monitor does not depend on the optional standalone folder-listing action.
+
+Both saved reports and live telemetry check every five seconds while the dashboard is visible. Saved reports are downloaded again only when a fresh folder inventory differs; manual Refresh forces a full read. Polls never overlap.
