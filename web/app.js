@@ -2,8 +2,28 @@
 let reportFolder = null;
 const $=s=>document.getElementById(s), esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])), num=x=>typeof x==="number"&&Number.isFinite(x), fmt=(v,n=3)=>num(v)?v.toFixed(n):"—", pct=v=>num(v)?(v*100).toFixed(2)+"%":"—", int=v=>num(v)?v.toLocaleString():"—", pair=v=>num(v)?v+"/16":"—";
 const safeUrl=u=>typeof u==="string"&&/^https:\/\/drive\.google\.com\/(?:drive\/folders\/|file\/d\/)[\w-]+(?:\/view(?:\?[^\s]*)?)?$/.test(u)?u:null;
-let models=new Map(), selected=null,epoch=null,inflight=false,lastSync=null,errors=[];
+let models=new Map(), selected=null,epoch=null,followLatest=true,versionPinned=false,inflight=false,lastSync=null,errors=[];
 const vnum=v=>Number(String(v).split(".")[1]), sortVersions=(a,b)=>vnum(a)-vnum(b);
+function chooseDefaultVersion(all,heartbeat,reservation,now=Date.now()){
+ const versions=[...all.keys()].sort(sortVersions);
+ const hasSaved=v=>all.has(v)&&Array.isArray(all.get(v).rows)&&all.get(v).rows.length>0;
+ const active=heartbeat&&["training","evaluating","saving","awaiting_review"].includes(heartbeat.status)&&Number.isFinite(Date.parse(heartbeat.updated_at))&&now-Date.parse(heartbeat.updated_at)<=22000&&now-Date.parse(heartbeat.updated_at)>=-5000;
+ if(active&&hasSaved(heartbeat.version))return heartbeat.version;
+ if(reservation&&hasSaved(reservation.version))return reservation.version;
+ return versions.filter(v=>hasSaved(v)&&num(all.get(v).latestWeight)&&all.get(v).latestWeight>0).at(-1)??versions.filter(hasSaved).at(-1)??versions.at(-1)??null;
+}
+function latestEpochSelection(rows,current,follow){
+ const latest=rows.reduce((max,r)=>num(r.epoch)&&(max===null||r.epoch>max)?r.epoch:max,null);
+ if(follow||current===null||!rows.some(r=>r.epoch===current))return {epoch:latest,follow:true};
+ return {epoch:current,follow:false};
+}
+function selectDefaultModel(){
+ if(versionPinned&&models.has(selected))return false;
+ versionPinned=false;
+ const next=chooseDefaultVersion(models,liveRecord,liveReservation);
+ if(next===selected)return false;
+ selected=next;epoch=null;followLatest=true;return true;
+}
 function testFor(m,e){return m?.tests?.[String(e)]||null}
 function counts(m,r){const t=testFor(m,r?.epoch);return {paired:t?.counts?.both_correct??r?.both_correct,written:t?.good_written??(Array.isArray(t?.items)&&t.items.some(i=>typeof i.good_written==="boolean")?t.items.filter(i=>i.good_written===true).length:undefined),original:t?.counts?.original,reverse:t?.counts?.reverse}}
 const thresholds={accuracy_min:.6,loss_max:2,perplexity_max:7.4,both_correct:16,good_written:16};
@@ -21,17 +41,17 @@ async function refresh(force=false){if(inflight)return;inflight=true;$("refresh"
  if(!data.unchanged)liveReservation=data.reservation||null;
  for(const m of data.models||[]){let old=models.get(m.version);if(!m.rows?.length&&old?.rows?.length){m.rows=old.rows;m.tests=old.tests;m.report=old.report;m.reportUrl=old.reportUrl;m.reportModified=old.reportModified;}models.set(m.version,m)}
  reportFolder=data.reportFolder||reportFolder; errors=data.errors||[];lastSync=new Date(data.checkedAt);$("lastSync").textContent=lastSync.toLocaleString();
- if(!selected||!models.has(selected))selected=[...models.keys()].sort(sortVersions).at(-1);if(!data.unchanged)render();
+ const switched=selectDefaultModel();if(!data.unchanged||switched)render();
  $("connection").className=errors.length?"state error":"state live";$("connection").innerHTML="<i></i> "+(errors.length?"Partial sync":"Drive connected");
  $("notice").className="notice "+(errors.length?"warning":"good");$("notice").textContent=errors.length?"Some sources could not be refreshed. Available records are shown; missing or older data is not estimated. "+errors.slice(0,3).join(" / "):"Showing latest saved reports and checkpoint metrics. Live trainer activity appears separately above.";
  }catch(e){$("connection").className="state error";$("connection").innerHTML="<i></i> Sync unavailable";$("notice").className="notice warning";$("notice").textContent="Unable to refresh Google Drive. "+(lastSync?"Previously loaded results are stale. ":"")+e.message;if(e.connect){const a=document.createElement("a");a.href="/signin-with-chatgpt?return_to=/";a.target="_top";a.textContent=" Connect Google Drive";$("notice").append(a)}render()}finally{inflight=false;$("refresh").disabled=false}}
-function selectVersion(v){selected=v;epoch=null;render()}
-function selectEpoch(e){epoch=Number(e);render()}
+function selectVersion(v){if(!models.has(v))return;selected=v;versionPinned=true;epoch=null;followLatest=true;render()}
+function selectEpoch(e){const value=Number(e);if(!models.get(selected)?.rows?.some(r=>r.epoch===value))return;epoch=value;followLatest=false;versionPinned=true;render()}
 function chart(target,rows,series,options={}){const el=$(target),points=rows.filter(r=>series.some(s=>num(r[s.key])));if(!points.length){el.innerHTML='<div class="empty">No saved metrics for this version yet.</div>';return}const vals=points.flatMap(r=>series.filter(s=>num(r[s.key])).map(s=>r[s.key]));if(num(options.target))vals.push(options.target);let min=Math.min(...vals),max=Math.max(...vals);if(min===max){min-=.1;max+=.1}const pad=(max-min)*.12;min=Math.max(0,min-pad);max+=pad;const left=53,right=574,top=19,bottom=216,e0=points[0].epoch,e1=points.at(-1).epoch;const X=e=>e1===e0?(left+right)/2:left+(e-e0)/(e1-e0)*(right-left),Y=v=>bottom-(v-min)/(max-min)*(bottom-top);let svg='<svg viewBox="0 0 610 260" role="img" aria-label="'+esc(target)+'">';for(let i=0;i<5;i++){let v=min+(max-min)*i/4,y=Y(v);svg+='<line x1="'+left+'" x2="'+right+'" y1="'+y+'" y2="'+y+'" stroke="#28364b" stroke-dasharray="3 4"/><text x="43" y="'+(y+4)+'" fill="#92a2b8" font-size="12" text-anchor="end">'+esc(options.percentage?pct(v):fmt(v,2))+'</text>'}for(let i=0;i<points.length;i++){if(i&&i!==points.length-1&&i%Math.ceil(points.length/7)!==0)continue;let p=points[i];svg+='<text x="'+X(p.epoch)+'" y="237" fill="#92a2b8" font-size="12" text-anchor="middle">'+p.epoch+'</text>'}
  if(num(options.target))svg+='<line x1="'+left+'" x2="'+right+'" y1="'+Y(options.target)+'" y2="'+Y(options.target)+'" stroke="#f0bd6b" stroke-dasharray="6 4"/><text x="'+right+'" y="'+(Y(options.target)-6)+'" fill="#f0bd6b" font-size="11" text-anchor="end">Target</text>';
  for(const [i,s] of series.entries()){const p=points.filter(r=>num(r[s.key]));if(!p.length)continue;svg+='<polyline fill="none" stroke="'+s.color+'" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" points="'+p.map(r=>X(r.epoch)+","+Y(r[s.key])).join(" ")+'"/>';for(const r of p){svg+='<circle cx="'+X(r.epoch)+'" cy="'+Y(r[s.key])+'" r="'+(r.epoch===epoch?5:2.5)+'" fill="'+s.color+'"><title>Epoch '+r.epoch+': '+esc(options.percentage?pct(r[s.key]):fmt(r[s.key]))+'</title></circle>'}svg+='<circle cx="'+(left+i*150)+'" cy="254" r="4" fill="'+s.color+'"/><text x="'+(left+10+i*150)+'" y="258" fill="#a5b6cb" font-size="11">'+esc(s.label)+'</text>'}svg+='</svg>';el.innerHTML=svg}
 function render(){const versions=[...models.keys()].sort(sortVersions);$("versions").innerHTML=versions.map(v=>'<button data-version="'+esc(v)+'" class="'+(v===selected?"active":"")+'">Nietzsche '+esc(v)+'</button>').join("");for(const b of $("versions").querySelectorAll("button"))b.onclick=()=>selectVersion(b.dataset.version);
- const m=models.get(selected)||{version:selected,rows:[],tests:{}};const rows=m.rows||[];if(epoch==null||!rows.some(r=>r.epoch===epoch))epoch=rows.at(-1)?.epoch??null;const r=rows.find(r=>r.epoch===epoch)||null;const b=best(m);
+ const m=models.get(selected)||{version:selected,rows:[],tests:{}};const rows=m.rows||[];const resolved=latestEpochSelection(rows,epoch,followLatest);epoch=resolved.epoch;followLatest=resolved.follow;$("followLatest").checked=followLatest;$("followLatest").disabled=!rows.length;$("followState").textContent=followLatest?"Following latest saved checkpoint":"Pinned to epoch "+epoch;$("followModel").hidden=!versionPinned;$("modelFollowState").textContent=versionPinned?"Model selected manually":"Following active saved model";const r=rows.find(r=>r.epoch===epoch)||null;const b=best(m);
  $("modelTitle").textContent=selected?"Nietzsche "+selected:"Nietzsche";$("modelNote").textContent=status(m)+(m.latestWeight?(m.inventoryPartial?" · latest observed weight E":" · latest saved weight E")+m.latestWeight:"");
  $("epochSelect").disabled=!rows.length;$("epochSelect").innerHTML=rows.length?rows.map(p=>'<option value="'+p.epoch+'" '+(p.epoch===epoch?"selected":"")+' >Epoch '+p.epoch+(p.epoch===b?.epoch?" · best loss":"")+'</option>').reverse().join(""):'<option>No saved metrics</option>';
  const mm=metricsFor(m,r),passed=mm.filter(x=>x.pass).length,measured=mm.filter(x=>num(x.value)).length;$("metrics").innerHTML=mm.map(x=>'<article class="metric '+(x.pass?"pass":"")+'"><p class="label">'+esc(x.label)+'</p><strong>'+esc(x.display)+'</strong><p class="hint">Target '+esc(x.target)+'</p></article>').join("");
@@ -44,7 +64,7 @@ function render(){const versions=[...models.keys()].sort(sortVersions);$("versio
  const t=testFor(m,epoch);$("testLabel").textContent=t?"Epoch "+epoch:"No test recorded";$("tests").innerHTML=Array.isArray(t?.items)?t.items.map(i=>'<div class="answer"><strong>'+esc(i.question||"Question")+'</strong><p>Expected: '+esc(i.key||"—")+' · response: '+esc(i.generated||"—")+'</p><span class="badge">Original margin '+fmt(i.original_margin)+' · Reverse margin '+fmt(i.reverse_margin)+' · Written: <b class="'+(i.good_written===true?"yes":i.good_written===false?"no":"")+'">'+(i.good_written===true?"Pass":i.good_written===false?"Fail":"Not scored")+'</b></span></div>').join(""):'<div class="empty">No detailed question evaluation saved for this checkpoint.</div>';
  $("sourceLinks").innerHTML=[m.reportUrl?['Evaluation report',m.reportUrl]:null,m.url?['Checkpoint folder',m.url]:null,reportFolder?['All evaluation reports',reportFolder]:null].filter(Boolean).map(([label,url])=>safeUrl(url)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(url)+'">'+esc(label)+'</a>':"").join(" · ");
 }
-$("refresh").onclick=()=>{refresh(true);pollLive()};$("epochSelect").onchange=e=>selectEpoch(e.target.value);render();refresh();setInterval(()=>{if(!document.hidden)refresh()},REFRESH_MS);document.addEventListener("visibilitychange",()=>{if(!document.hidden&&(!lastSync||Date.now()-lastSync>=REFRESH_MS))refresh()});
+$("refresh").onclick=()=>{refresh(true);pollLive()};$("epochSelect").onchange=e=>selectEpoch(e.target.value);$("followLatest").onchange=e=>{followLatest=e.target.checked;if(!followLatest)versionPinned=true;render()};$("followModel").onclick=()=>{versionPinned=false;followLatest=true;epoch=null;selectDefaultModel();render()};render();refresh();setInterval(()=>{if(!document.hidden)refresh()},REFRESH_MS);document.addEventListener("visibilitychange",()=>{if(!document.hidden&&(!lastSync||Date.now()-lastSync>=REFRESH_MS))refresh()});
 
 let liveRecord=null, liveBusy=false, liveError=null;
  let stepObservation=null,observedStepRate=null;
@@ -108,7 +128,7 @@ function paintLive(){
 async function pollLive(){
  if(liveBusy||document.hidden)return;liveBusy=true;
  try{const r=await fetch("/api/live",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
- const j=await r.json();if(!r.ok||j.status!=="success")throw Error(j.message||"Live telemetry unavailable.");liveRecord=j.heartbeat;observeStepRate(liveRecord);liveError=null;
+ const j=await r.json();if(!r.ok||j.status!=="success")throw Error(j.message||"Live telemetry unavailable.");liveRecord=j.heartbeat;observeStepRate(liveRecord);liveError=null;if(selectDefaultModel())render();
  }catch(e){liveError=e.message||"No connection";}finally{liveBusy=false;paintLive()}
 }
 pollLive();setInterval(pollLive,REFRESH_MS);setInterval(paintLive,1000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)pollLive()});

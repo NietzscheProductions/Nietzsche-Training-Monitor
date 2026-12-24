@@ -59,3 +59,5 @@ The live file may be supplied by a scheduled trainer or notebook using its exist
 Optional `TRAINER_RESERVATIONS_FOLDER_URL` can be configured server-side to read the existing private run reservations. An unfinished reservation with no matching heartbeat is an error, not proof that the trainer is running. No live step or loss is estimated.
 
 Observed steps per second uses either reported measurements or successive actual step samples from the same epoch and opaque run key. CPU and RAM require real runner-side samples; unavailable values are labeled rather than estimated.
+
+The dashboard defaults to the active saved model and newest available epoch. Users can pin a checkpoint or manually select another model; the Follow latest / Follow active model controls restore automatic selection.

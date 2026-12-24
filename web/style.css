@@ -22,3 +22,5 @@ body.criticalMode .bar{background:#6c1726}
 body.criticalMode .bar b,body.criticalMode .state.live i{background:#ff9ba6}
 body.criticalMode .chart svg{background:#351017;border-radius:8px}
 body.criticalMode .metric.pass{border-color:#d97480}
+
+.follow-check{display:flex;align-items:center;gap:8px;line-height:1.35;font-size:.875rem;cursor:pointer}.follow-check input{accent-color:var(--accent);width:18px;height:18px;margin:0;flex-shrink:0}.model-follow{display:flex;gap:10px;align-items:center;margin-top:9px;flex-wrap:wrap}.model-follow button{font-size:.875rem;padding:.4rem .7rem}.model-follow small,#followState{font-size:.875rem;color:var(--muted)}
