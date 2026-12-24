@@ -45,11 +45,38 @@ $("refresh").onclick=refresh;$("epochSelect").onchange=e=>selectEpoch(e.target.v
 
 let liveRecord=null, liveBusy=false, liveError=null;
 const liveLabels={idle:"Waiting for trainer",training:"Training",evaluating:"Evaluating",saving:"Saving for review",awaiting_review:"Awaiting review",stopped:"Stopped"};
+function classifyLive(x,connectionError,now=Date.now()){
+ const age=x?.updated_at?(now-Date.parse(x.updated_at))/1000:null;
+ const active=!!x&&["training","evaluating","saving"].includes(x.status);
+ const fresh=age!==null&&Number.isFinite(age)&&age>=-5&&age<=22;
+ // Keep a confirmed critical stop visible even if the next poll fails.
+ if(x?.status==="stopped"||x?.severity==="critical")return {severity:"critical",message:x.error_message||"Training stopped before completing. Check the Colab error and review the existing reservation before restarting.",age,active,fresh};
+ if(connectionError)return {severity:"error",message:"Live telemetry unavailable: "+connectionError,age,active,fresh};
+ if(x?.status==="error"||x?.severity==="error")return {severity:"error",message:x.error_message||"The trainer reported an error. Check the current run.",age,active,fresh};
+ if(active&&!fresh)return {severity:"error",message:"Heartbeat lost. No fresh trainer data has arrived within 22 seconds. Check the running notebook or connection.",age,active,fresh};
+ return {severity:"normal",message:"",age,active,fresh};
+}
 function paintLive(){
- const x=liveRecord,age=x?.updated_at?(Date.now()-Date.parse(x.updated_at))/1000:null,active=x&&["training","evaluating","saving"].includes(x.status),fresh=age!==null&&age>=-5&&age<=22;
- $("liveBadge").className="tag "+(active&&fresh&&!liveError?"good":active&&!fresh||liveError?"warn":"");
- $("liveBadge").textContent=liveError?"Connection unavailable":!x?"Waiting for heartbeat":active&&!fresh?"Heartbeat stale":liveLabels[x.status]||"Unknown";
- $("liveDetail").textContent=liveError?"Live data unavailable: "+liveError+(x?" · last received values below.":"") : !x||x.status==="idle"?"Start the live-enabled notebook to receive actual training steps.":active&&!fresh?"The trainer is not reporting fresh telemetry. It may have stopped or lost its connection.": "Nietzsche "+x.version+" · "+(x.device||"Device not reported")+" · "+(liveLabels[x.status]||"Unknown");
+ const x=liveRecord,{severity,message,age,active,fresh}=classifyLive(x,liveError);
+ const error=severity!=="normal",critical=severity==="critical";
+ $("livePanel").classList.toggle("liveError",error);
+ $("livePanel").classList.toggle("liveCritical",critical);
+ document.body.classList.toggle("criticalMode",critical);
+ $("criticalBanner").hidden=!critical;
+ $("criticalBanner").textContent=critical?"CRITICAL TRAINER ERROR — "+message:"";
+ $("liveBadge").className="tag "+(error?"error":active&&fresh?"good":"");
+ $("liveBadge").textContent=critical?"CRITICAL ERROR":error?"ERROR":!x?"Waiting for heartbeat":liveLabels[x.status]||"Unknown";
+ $("liveProgress").hidden=error;
+ $("liveStats").hidden=error;
+ $("liveUpdated").hidden=error;
+ if(error){
+  $("liveDetail").textContent=message;
+  $("liveStats").replaceChildren();
+  $("liveBar").style.width="0%";
+  $("liveUpdated").textContent="";
+  return;
+ }
+ $("liveDetail").textContent=!x||x.status==="idle"?"Start the live-enabled notebook to receive actual training steps.":"Nietzsche "+x.version+" · "+(x.device||"Device not reported")+" · "+(liveLabels[x.status]||"Unknown");
  const progress=x&&num(x.step)&&num(x.steps)&&x.steps>0?100*Math.min(1,x.step/x.steps):0;
  $("liveBar").style.width=progress.toFixed(1)+"%";$("liveProgress").setAttribute("aria-label","Current epoch progress "+progress.toFixed(0)+" percent");
  const fields=x?[["Epoch",num(x.epoch)?x.epoch+" / "+(x.epoch_end??"—"):"—"],["Step",num(x.step)?int(x.step)+" / "+int(x.steps):"—"],["Mean training loss",fmt(x.train_loss,4)],["Steps/sec",fmt(x.steps_per_second,2)],["CPU",num(x.cpu_percent)?fmt(x.cpu_percent,1)+"%":"—"],["RAM",num(x.ram_percent)?fmt(x.ram_percent,1)+"%":"—"],["Elapsed",num(x.elapsed_seconds)?Math.floor(x.elapsed_seconds/60)+"m "+Math.floor(x.elapsed_seconds%60)+"s":"—"],["Last scored epoch",int(x.last_evaluated_epoch)]]:[];

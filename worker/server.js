@@ -52,8 +52,11 @@ async function liveTelemetry(binding,env){
  const raw=data(r.result);let j;
  if(raw?.b64_string){if(raw.b64_string.length>20000)throw new AppError("invalid_telemetry","Telemetry is too large.");j=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw.b64_string),c=>c.charCodeAt(0))))}
  else if(typeof raw?.content==="string"&&raw.content.length<15000)j=JSON.parse(raw.content);
- if(j?.schema!==1||!/^0\.\d+$/.test(j.version)||!["idle","training","evaluating","saving","awaiting_review","stopped"].includes(j.status))throw new AppError("invalid_telemetry","No valid trainer heartbeat.");
+ if(j?.schema!==1||!/^0\.\d+$/.test(j.version)||!["idle","training","evaluating","saving","awaiting_review","stopped","error"].includes(j.status))throw new AppError("invalid_telemetry","No valid trainer heartbeat.");
  const heartbeat={version:j.version,status:j.status};
+ const errorMessages={training_failed:"The training process failed. Check the Colab traceback before restarting.",checkpoint_integrity:"Checkpoint integrity verification failed. Stop and review the checkpoint.",save_failed:"The trainer could not verify its private save. Do not start another run.",connection:"The trainer lost its telemetry connection.",runtime_error:"The trainer reported a runtime error.",interrupted:"Training was interrupted before completion."};
+ if(j.status==="stopped"){heartbeat.severity="critical";heartbeat.error_message=errorMessages[j.error_code]||"Training stopped before completing. Check the Colab error and review the existing reservation before restarting."}
+ else if(j.status==="error"){heartbeat.severity=["training_failed","checkpoint_integrity","save_failed"].includes(j.error_code)||j.severity==="critical"?"critical":"error";heartbeat.error_message=errorMessages[j.error_code]||"The trainer reported an error. Check the current run."}
  if(typeof j.updated_at==="string"&&Number.isFinite(Date.parse(j.updated_at)))heartbeat.updated_at=new Date(j.updated_at).toISOString();
  if(j.device==="CPU"||j.device==="GPU")heartbeat.device=j.device;
  for(const k of ["epoch","epoch_start","epoch_end","step","steps","train_loss","steps_per_second","last_saved_epoch","last_evaluated_epoch","elapsed_seconds","cpu_percent","ram_percent"])if(N(j[k])&&j[k]>=0)heartbeat[k]=j[k];

@@ -43,3 +43,7 @@ The original saved-report refresh is separate. Actual delivery latency depends o
 ## GitHub Pages
 
 The repository root contains a public launch page that directs authorized visitors to the private dashboard. GitHub Pages does not process or display live training data itself.
+
+## Error states
+
+Ordinary telemetry errors and stale active heartbeats display a red error-only telemetry panel. A reported unexpected stop or critical trainer failure applies a red theme across the page and hides unreliable live metrics; the last confirmed critical state remains visible through connection failures until the trainer reports a new healthy state.
