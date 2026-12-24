@@ -33,26 +33,43 @@ async function snapshot(binding, env, priorRevision=""){
   const r=await invoke("fetch",{url});let listing=r;
   if(!Array.isArray(listing?.files)&&typeof r?.content==="string"&&r.content.length<=800000){try{listing=JSON.parse(r.content)}catch{}}
   if(!Array.isArray(listing?.files))throw new AppError("tool_error","Google Drive did not return folder contents.");
-  return listing.files.slice(0,100);
+  const boundedFiles=listing.files.slice(0,100);
+  boundedFiles.partial=listing.files.length>=100;
+  if(!boundedFiles.partial)return boundedFiles;
+  // Optional pagination is used only if the live connector actually advertises the action.
+  // Never depend on it for the first page; otherwise clearly label the bounded listing.
+  const pages=(Array.isArray(hints)?hints:[]).filter(t=>typeof t.actionName==="string"&&(t.actionName==="list_folder_page"||t.actionName.endsWith("_list_folder_page")));
+  if(pages.length!==1)return boundedFiles;
+  try{
+   const all=new Map();let token=null;
+   for(let n=0;n<2;n++){
+    const result=await invoke("list_folder_page",{url,page_size:250,...(token?{page_token:token}:{})});
+    if(!Array.isArray(result?.files))return boundedFiles;
+    for(const f of result.files.slice(0,250)){if(!f.id)return boundedFiles;all.set(f.id,f)}
+    token=result.next_page_token||null;
+    if(!token){const complete=[...all.values()];complete.partial=result.files.length>250;return complete}
+   }
+   const limited=[...all.values()];limited.partial=true;return limited;
+  }catch(e){if(e.status==="reauthentication_required")throw e;return boundedFiles}
  }
  async function jsonFile(f){if(Number(f.size)>1200000)throw new AppError("tool_error","JSON report exceeds the read limit.");const url=fileUrl(f);if(!url)throw new AppError("tool_error","Invalid report identifier.");const r=await invoke("fetch",{url,download_raw_file:true,include_base64:true});if(r?.b64_string){const bytes=Uint8Array.from(atob(r.b64_string),c=>c.charCodeAt(0));return JSON.parse(new TextDecoder().decode(bytes))}if(typeof r?.content==="string"&&r.content)return JSON.parse(r.content);throw new AppError("tool_error","JSON metrics are unavailable.")}
  const errors=[],folders={...KNOWN},groups={};let search;
  try{search=await invoke("search",{query:"Nietzsche-",item_type:"folder",topn:100});for(const f of search?.results||[]){const match=basename(f).match(/^Nietzsche-(\d{2,})$/i);const url=folderUrl(f);if(match&&url)folders["0."+Number(match[1])]=url}}catch(e){if(e.status==="reauthentication_required")throw e;errors.push("Version discovery unavailable")}
- const files=await list(REPORTS);for(const f of files){const m=basename(f).match(/^Nietzsche_(\d+)_E(\d+)_evaluation\.json$/i);if(m)(groups["0."+Number(m[1])]??=[]).push({file:f,end:Number(m[2])})}
+ const files=await list(REPORTS);if(files.partial)errors.push("Report folder listing may be incomplete");for(const f of files){const m=basename(f).match(/^Nietzsche_(\d+)_E(\d+)_evaluation\.json$/i);if(m)(groups["0."+Number(m[1])]??=[]).push({file:f,end:Number(m[2])})}
  const versions=[...new Set([...Object.keys(folders),...Object.keys(groups)])].sort((a,b)=>Number(a.split(".")[1])-Number(b.split(".")[1])).slice(-12);
  // Read folder inventories first. Identical inventories need no repeat report/epoch-file downloads.
  const inventories=new Map();let fi=0;
  await Promise.all(Array.from({length:Math.min(2,versions.length)},async()=>{while(fi<versions.length){const v=versions[fi++];if(folders[v]){try{inventories.set(v,await list(folders[v]))}catch(e){if(e.status==="reauthentication_required")throw e;errors.push(v+" checkpoint folder unavailable")}}}}));
  const fileStamp=f=>[String(f.id||""),basename(f),String(f.modified_time||f.updated_at||""),String(f.size||"")];
  const sortedStamps=items=>items.map(fileStamp).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
- const fingerprint=JSON.stringify([sortedStamps(files),versions.map(v=>[v,folders[v]||null,inventories.has(v)?sortedStamps(inventories.get(v)):null]),[...errors].sort()]);
+ const fingerprint=JSON.stringify([!!files.partial,sortedStamps(files),versions.map(v=>[v,folders[v]||null,inventories.has(v)?[!!inventories.get(v).partial,sortedStamps(inventories.get(v))]:null]),[...errors].sort()]);
  const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(fingerprint));
  const revision=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,"0")).join("");
  const initialErrorCount=errors.length;
  if(priorRevision===revision)return {status:"success",unchanged:true,revision,checkedAt:new Date().toISOString(),errors:[...new Set(errors)]};
  const models=[];let i=0;
  async function loadVersion(v){const m={version:v,url:folders[v],rows:[],tests:{}};const reports=(groups[v]||[]).sort((a,b)=>b.end-a.end);if(reports.length){const f=reports[0].file;try{const j=await jsonFile(f);if(String(j.version)!==v)throw new Error("Report version mismatch");m.report=report(j);m.reportUrl=fileUrl(f);m.reportModified=f.modified_time;m.rows=Array.isArray(j.rows)?j.rows.filter(x=>N(x.epoch)).slice(-150).map(r=>projectRow(r,v)):[];m.tests=projectTests(j.tests)}catch(e){if(e.status==="reauthentication_required")throw e;errors.push(v+" evaluation report unavailable")}}
- if(m.url&&inventories.has(v)){try{const ff=inventories.get(v),weights=ff.filter(f=>/^epoch-\d+\.(npz|pt)$/i.test(basename(f)));m.files=ff.length;m.weights=weights.length;m.latestWeight=weights.map(f=>Number(basename(f).match(/\d+/)[0])).reduce((a,b)=>Math.max(a,b),0);const run=ff.find(f=>basename(f)==="run.json");if(run){try{m.run=config(await jsonFile(run))}catch(e){errors.push(v+" run configuration unavailable")}}
+ if(m.url&&inventories.has(v)){try{const ff=inventories.get(v),weights=ff.filter(f=>/^epoch-\d+\.(npz|pt)$/i.test(basename(f)));m.files=ff.length;m.inventoryPartial=!!ff.partial;m.weights=weights.length;m.latestWeight=weights.map(f=>Number(basename(f).match(/\d+/)[0])).reduce((a,b)=>Math.max(a,b),0);const run=ff.find(f=>basename(f)==="run.json");if(run){try{m.run=config(await jsonFile(run))}catch(e){errors.push(v+" run configuration unavailable")}}
  const rowMap=new Map(m.rows.map(x=>[x.epoch,x]));const mf=ff.filter(f=>/^epoch-\d+\.json$/i.test(basename(f))&&Number(basename(f).match(/\d+/)[0])>(m.report?.end||0)).sort((a,b)=>Number(basename(b).match(/\d+/)[0])-Number(basename(a).match(/\d+/)[0])).slice(0,20);
  // Bounded concurrent reads only for JSON metrics, never model weights.
  for(let k=0;k<mf.length;k+=3){await Promise.all(mf.slice(k,k+3).map(async f=>{try{const j=await jsonFile(f),e=Number(basename(f).match(/\d+/)[0]);if((!j.version||String(j.version)===v)&&j.epoch===e&&N(j.loss)&&N(j.accuracy))rowMap.set(e,projectRow(j,v))}catch{errors.push(v+" epoch metadata unavailable")}}))}m.rows=[...rowMap.values()].sort((a,b)=>a.epoch-b.epoch);

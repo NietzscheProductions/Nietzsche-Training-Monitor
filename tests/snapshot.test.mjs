@@ -55,3 +55,22 @@ test("five-second inventory polling does not re-download unchanged report files"
  const two=await (await make(one.revision)).json();assert.equal(two.unchanged,true);assert.equal(reportReads,before);
  modified="2026-12-24T12:00:05Z";const three=await (await make(one.revision)).json();assert.equal(three.unchanged,undefined);assert.notEqual(three.revision,one.revision);assert.ok(reportReads>before);
 });
+test("saturated fetch inventory is marked partial while the evaluation report remains readable",async()=>{
+ const weights=Array.from({length:100},(_,i)=>({id:"w"+(i+1),title:"epoch-"+String(i+1).padStart(4,"0")+".npz",size:"10"}));
+ const b={...binding,invoke:async(cid,action,args)=>action==="fetch"&&args.url.endsWith("example_model")?success({content:JSON.stringify({files:weights})}):binding.invoke(cid,action,args)};
+ const r=await worker.fetch(new Request(base+"/api/snapshot",{method:"POST",headers:{origin:base}}),env,{props:{CONNECTORS:b}});
+ const m=(await r.json()).models.find(m=>m.version==="0.9");
+ assert.equal(m.inventoryPartial,true);assert.equal(m.weights,100);assert.equal(m.rows.at(-1).epoch,10);
+});
+test("saturated inventory uses advertised pagination and confirms a complete count",async()=>{
+ const weights=Array.from({length:120},(_,i)=>({id:"w"+(i+1),title:"epoch-"+String(i+1).padStart(4,"0")+".npz",size:"10"}));
+ let pageCalls=0;
+ const b={getContext:async()=>({status:"success",connectors:[{connectorId:"fixture-connector",policy:"enabled",tools:["search","fetch","list_folder_page"].map(actionName=>({actionName}))}]}),
+ invoke:async(cid,action,args)=>{
+  if(action==="fetch"&&args.url.endsWith("example_model"))return success({content:JSON.stringify({files:weights.slice(0,100)})});
+  if(action==="list_folder_page"){pageCalls++;return args.page_token?success({files:weights.slice(100)}):success({files:weights.slice(0,100),next_page_token:"more"})}
+  return binding.invoke(cid,action,args)
+ }};
+ const r=await worker.fetch(new Request(base+"/api/snapshot",{method:"POST",headers:{origin:base}}),env,{props:{CONNECTORS:b}});
+ const m=(await r.json()).models.find(m=>m.version==="0.9");assert.equal(pageCalls,2);assert.equal(m.inventoryPartial,false);assert.equal(m.weights,120);assert.equal(m.latestWeight,120);
+});

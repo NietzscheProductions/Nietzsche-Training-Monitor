@@ -51,3 +51,5 @@ Ordinary telemetry errors and stale active heartbeats display a red error-only t
 Folder contents use the Drive fetch action's bounded folder JSON response, so the monitor does not depend on the optional standalone folder-listing action.
 
 Both saved reports and live telemetry check every five seconds while the dashboard is visible. Saved reports are downloaded again only when a fresh folder inventory differs; manual Refresh forces a full read. Polls never overlap.
+
+When a folder reaches the fetch action's 100-entry limit, advertised pagination is used if available; otherwise displayed checkpoint counts are marked as lower bounds. Evaluation reports remain independently available.
