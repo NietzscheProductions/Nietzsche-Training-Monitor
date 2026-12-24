@@ -20,7 +20,7 @@ async function refresh(){if(inflight)return;inflight=true;$("refresh").disabled=
  reportFolder=data.reportFolder||null; errors=data.errors||[];lastSync=new Date(data.checkedAt);$("lastSync").textContent=lastSync.toLocaleString();
  if(!selected||!models.has(selected))selected=[...models.keys()].sort(sortVersions).at(-1);render();
  $("connection").className=errors.length?"state error":"state live";$("connection").innerHTML="<i></i> "+(errors.length?"Partial sync":"Drive connected");
- $("notice").className="notice "+(errors.length?"warning":"good");$("notice").textContent=errors.length?"Some sources could not be refreshed. Available records are shown; missing or older data is not estimated. "+errors.slice(0,3).join(" / "):"Live sync enabled. Showing the latest saved reports and checkpoint metrics; the dashboard cannot see unsaved Colab progress.";
+ $("notice").className="notice "+(errors.length?"warning":"good");$("notice").textContent=errors.length?"Some sources could not be refreshed. Available records are shown; missing or older data is not estimated. "+errors.slice(0,3).join(" / "):"Showing latest saved reports and checkpoint metrics. Live trainer activity appears separately above.";
  }catch(e){$("connection").className="state error";$("connection").innerHTML="<i></i> Sync unavailable";$("notice").className="notice warning";$("notice").textContent="Unable to refresh Google Drive. "+(lastSync?"Previously loaded results are stale. ":"")+e.message;if(e.connect){const a=document.createElement("a");a.href="/signin-with-chatgpt?return_to=/";a.target="_top";a.textContent=" Connect Google Drive";$("notice").append(a)}render()}finally{inflight=false;$("refresh").disabled=false}}
 function selectVersion(v){selected=v;epoch=null;render()}
 function selectEpoch(e){epoch=Number(e);render()}
@@ -42,3 +42,24 @@ function render(){const versions=[...models.keys()].sort(sortVersions);$("versio
  $("sourceLinks").innerHTML=[m.reportUrl?['Evaluation report',m.reportUrl]:null,m.url?['Checkpoint folder',m.url]:null,reportFolder?['All evaluation reports',reportFolder]:null].filter(Boolean).map(([label,url])=>safeUrl(url)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(url)+'">'+esc(label)+'</a>':"").join(" · ");
 }
 $("refresh").onclick=refresh;$("epochSelect").onchange=e=>selectEpoch(e.target.value);render();refresh();setInterval(()=>{if(!document.hidden)refresh()},60000);document.addEventListener("visibilitychange",()=>{if(!document.hidden&&(!lastSync||Date.now()-lastSync>60000))refresh()});
+
+let liveRecord=null, liveBusy=false, liveError=null;
+const liveLabels={idle:"Waiting for trainer",training:"Training",evaluating:"Evaluating",saving:"Saving for review",awaiting_review:"Awaiting review",stopped:"Stopped"};
+function paintLive(){
+ const x=liveRecord,age=x?.updated_at?(Date.now()-Date.parse(x.updated_at))/1000:null,active=x&&["training","evaluating","saving"].includes(x.status),fresh=age!==null&&age>=-5&&age<=22;
+ $("liveBadge").className="tag "+(active&&fresh&&!liveError?"good":active&&!fresh||liveError?"warn":"");
+ $("liveBadge").textContent=liveError?"Connection unavailable":!x?"Waiting for heartbeat":active&&!fresh?"Heartbeat stale":liveLabels[x.status]||"Unknown";
+ $("liveDetail").textContent=liveError?"Live data unavailable: "+liveError+(x?" · last received values below.":"") : !x||x.status==="idle"?"Start the live-enabled notebook to receive actual training steps.":active&&!fresh?"The trainer is not reporting fresh telemetry. It may have stopped or lost its connection.": "Nietzsche "+x.version+" · "+(x.device||"Device not reported")+" · "+(liveLabels[x.status]||"Unknown");
+ const progress=x&&num(x.step)&&num(x.steps)&&x.steps>0?100*Math.min(1,x.step/x.steps):0;
+ $("liveBar").style.width=progress.toFixed(1)+"%";$("liveProgress").setAttribute("aria-label","Current epoch progress "+progress.toFixed(0)+" percent");
+ const fields=x?[["Epoch",num(x.epoch)?x.epoch+" / "+(x.epoch_end??"—"):"—"],["Step",num(x.step)?int(x.step)+" / "+int(x.steps):"—"],["Mean training loss",fmt(x.train_loss,4)],["Steps/sec",fmt(x.steps_per_second,2)],["CPU",num(x.cpu_percent)?fmt(x.cpu_percent,1)+"%":"—"],["RAM",num(x.ram_percent)?fmt(x.ram_percent,1)+"%":"—"],["Elapsed",num(x.elapsed_seconds)?Math.floor(x.elapsed_seconds/60)+"m "+Math.floor(x.elapsed_seconds%60)+"s":"—"],["Last scored epoch",int(x.last_evaluated_epoch)]]:[];
+ $("liveStats").innerHTML=fields.map(([k,v])=>'<div><span>'+esc(k)+'</span><strong>'+esc(v)+'</strong></div>').join("");
+ $("liveUpdated").textContent=age===null?"No heartbeat yet · checks every 5 seconds":'Last heartbeat '+Math.max(0,Math.floor(age))+'s ago · actual trainer measurements, not validation results';
+}
+async function pollLive(){
+ if(liveBusy||document.hidden)return;liveBusy=true;
+ try{const r=await fetch("/api/live",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+ const j=await r.json();if(!r.ok||j.status!=="success")throw Error(j.message||"Live telemetry unavailable.");liveRecord=j.heartbeat;liveError=null;
+ }catch(e){liveError=e.message||"No connection";}finally{liveBusy=false;paintLive()}
+}
+pollLive();setInterval(pollLive,5000);setInterval(paintLive,1000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)pollLive()});

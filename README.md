@@ -34,6 +34,12 @@ Do not commit real settings, tokens, OAuth secrets, data or model files. The ser
 
 The dashboard shows saved checkpoint data, not unrecorded GPU state or real-time Colab runtime telemetry. Evaluation thresholds are 60% accuracy, loss ≤ 2.0, perplexity ≤ 7.4, 16/16 paired answers and 16/16 good written answers, evaluated on one checkpoint.
 
+## Live trainer telemetry
+
+The private dashboard polls a separate small JSON heartbeat every five seconds while visible. Live training loss and step counts are observed from the trainer console; they are not validation scores. Stale or missing heartbeats are displayed explicitly. The optional Python observer (`telemetry/observer.py`) uses an already-authorized Drive API client to update one dedicated owner-private `Nietzsche_live_telemetry.json` file, not model files. Configure `LIVE_TELEMETRY_URL` to the exact private file URL on the server only. The observer parses the training log, samples CPU and RAM where available, and does not start training, modify weights, change thresholds, or send credentials. Wire it to the existing training process only after the run is authorized, and do not start duplicate jobs.
+
+The original saved-report refresh is separate. Actual delivery latency depends on network and Drive availability; live telemetry is not a substitute for complete evaluation and independent review.
+
 ## GitHub Pages
 
 The repository root contains a public launch page that directs authorized visitors to the private dashboard. GitHub Pages does not process or display live training data itself.

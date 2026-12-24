@@ -31,3 +31,15 @@ test("site page is served",async()=>{
   const res=await worker.fetch(new Request(base+"/"),env,{});
   assert.equal(res.status,200);assert.match(await res.text(),/Nietzsche/);
 });
+test("only bounded private heartbeat metrics are returned",async()=>{
+ const telemetryEnv={...env,LIVE_TELEMETRY_URL:"https://drive.google.com/file/d/fixture_telemetry/view"};
+ const telemetryBinding={...binding,invoke:async(cid,action,args)=>{
+  assert.equal(cid,"fixture-connector");assert.equal(action,"fetch");assert.equal(args.url,telemetryEnv.LIVE_TELEMETRY_URL);
+  return success({b64_string:Buffer.from(JSON.stringify({schema:1,version:"0.10",status:"training",epoch:21,steps:120,step:40,train_loss:2.4,updated_at:"2026-01-01T00:00:00Z",private_extra:"never returned"})).toString("base64")})
+ }};
+ const r=await worker.fetch(new Request(base+"/api/live",{method:"POST",headers:{origin:base}}),telemetryEnv,{props:{CONNECTORS:telemetryBinding}});
+ const j=await r.json();assert.equal(r.status,200);assert.equal(j.heartbeat.version,"0.10");assert.equal(j.heartbeat.step,40);assert.equal(j.heartbeat.train_loss,2.4);assert.equal(j.heartbeat.private_extra,undefined);
+});
+test("live endpoint refuses cross-origin access",async()=>{
+ const res=await worker.fetch(new Request(base+"/api/live",{method:"POST",headers:{origin:"https://other.invalid"}}),env,{});assert.equal(res.status,403);
+});

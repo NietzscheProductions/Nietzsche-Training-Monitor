@@ -42,8 +42,25 @@ async function snapshot(binding, env){
  models.push(m)}
  await Promise.all(Array.from({length:Math.min(2,versions.length)},async()=>{while(i<versions.length)await loadVersion(versions[i++])}));return {status:"success",checkedAt:new Date().toISOString(),models,reportFolder:REPORTS,errors:[...new Set(errors)]}
 }
+async function liveTelemetry(binding,env){
+ const {connectorId}=privateConfig(env), url=env?.LIVE_TELEMETRY_URL;
+ if(typeof url!=="string"||!/^https:\/\/drive\.google\.com\/file\/d\/[\w-]+\/view$/.test(url))throw new AppError("configuration_required","Live trainer connection is not configured.");
+ if(!binding?.invoke)throw new AppError("binding_unavailable","Connect Google Drive to receive live progress.");
+ let action="fetch";try{const c=await binding.getContext?.();const actions=c?.connectors?.find(x=>x.connectorId===connectorId)?.tools||[];const a=actions.filter(x=>x.actionName==="fetch"||x.actionName.endsWith("_fetch"));if(a.length===1)action=a[0].actionName;else if(a.length>1)throw new AppError("tool_not_found","Ambiguous Drive fetch.")}catch(e){if(e instanceof AppError)throw e;}
+ const r=await binding.invoke(connectorId,action,{url,download_raw_file:true,include_base64:true});
+ if(r?.status!=="success")throw new AppError(r?.status||"upstream_error","Unable to fetch live telemetry.");
+ const raw=data(r.result);let j;
+ if(raw?.b64_string){if(raw.b64_string.length>20000)throw new AppError("invalid_telemetry","Telemetry is too large.");j=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw.b64_string),c=>c.charCodeAt(0))))}
+ else if(typeof raw?.content==="string"&&raw.content.length<15000)j=JSON.parse(raw.content);
+ if(j?.schema!==1||!/^0\.\d+$/.test(j.version)||!["idle","training","evaluating","saving","awaiting_review","stopped"].includes(j.status))throw new AppError("invalid_telemetry","No valid trainer heartbeat.");
+ const heartbeat={version:j.version,status:j.status};
+ if(typeof j.updated_at==="string"&&Number.isFinite(Date.parse(j.updated_at)))heartbeat.updated_at=new Date(j.updated_at).toISOString();
+ if(j.device==="CPU"||j.device==="GPU")heartbeat.device=j.device;
+ for(const k of ["epoch","epoch_start","epoch_end","step","steps","train_loss","steps_per_second","last_saved_epoch","last_evaluated_epoch","elapsed_seconds","cpu_percent","ram_percent"])if(N(j[k])&&j[k]>=0)heartbeat[k]=j[k];
+ return {status:"success",heartbeat,checkedAt:new Date().toISOString()};
+}
 async function handler(request,env,ctx){const u=new URL(request.url);if(request.method==="GET"){let content,mime;if(u.pathname==="/"){content=HTML;mime="text/html; charset=utf-8"}else if(u.pathname==="/style.css"){content=CSS;mime="text/css; charset=utf-8"}else if(u.pathname==="/app.js"){content=JS;mime="text/javascript; charset=utf-8"}else return new Response("Not found",{status:404});return new Response(content,{headers:{"Content-Type":mime,"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'"}})}
- if(u.pathname!=="/api/snapshot"||request.method!=="POST")return asJSON({status:"invalid_request",message:"Not found."},404);
+ if(!["/api/snapshot","/api/live"].includes(u.pathname)||request.method!=="POST")return asJSON({status:"invalid_request",message:"Not found."},404);
  if(request.headers.get("origin")!==u.origin)return asJSON({status:"invalid_request",message:"Same-origin requests only."},403);
- try{return asJSON(await snapshot(ctx?.props?.CONNECTORS,env))}catch(e){return asJSON({status:e.status||"upstream_error",message:bounded(e.message,220)||"Could not refresh.",connect:e.status==="reauthentication_required"},e.status==="reauthentication_required"?401:502)}}
+ try{return asJSON(u.pathname==="/api/live"?await liveTelemetry(ctx?.props?.CONNECTORS,env):await snapshot(ctx?.props?.CONNECTORS,env))}catch(e){return asJSON({status:e.status||"upstream_error",message:bounded(e.message,220)||"Could not refresh.",connect:e.status==="reauthentication_required"},e.status==="reauthentication_required"?401:502)}}
 export default {fetch:handler};
