@@ -24,3 +24,22 @@ body.criticalMode .chart svg{background:#351017;border-radius:8px}
 body.criticalMode .metric.pass{border-color:#d97480}
 
 .follow-check{display:flex;align-items:center;gap:8px;line-height:1.35;font-size:.875rem;cursor:pointer}.follow-check input{accent-color:var(--accent);width:18px;height:18px;margin:0;flex-shrink:0}.model-follow{display:flex;gap:10px;align-items:center;margin-top:9px;flex-wrap:wrap}.model-follow button{font-size:.875rem;padding:.4rem .7rem}.model-follow small,#followState{font-size:.875rem;color:var(--muted)}
+
+/* Saved checkpoint comparison, separate from live telemetry. */
+.comparison{scroll-margin-top:92px}
+.comparisonIntro{margin:0 0 18px;line-height:1.5}
+.compareControls{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.compareControls fieldset{min-width:0;display:grid;gap:9px;padding:15px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.compareControls legend{font-size:14px;font-weight:650;color:var(--accent);padding:0 6px}
+.compareControls label{font-size:14px;color:var(--muted)}
+.compareControls select{width:100%;min-width:0;max-width:100%}
+.comparisonActions{display:flex;gap:10px;margin-top:15px;flex-wrap:wrap}
+.comparisonActions button{font-size:14px}
+.comparisonSummary{font-size:15px;font-weight:650;margin:20px 0 8px;color:var(--text)}
+.comparison table th[scope="row"]{color:var(--text);font-weight:600}
+.metricDirection{display:block;font-size:12px;font-weight:400;margin-top:4px}
+.comparisonDelta{font-weight:650}
+.historyHeading{display:flex;justify-content:space-between;align-items:baseline;gap:12px;border-top:1px solid var(--line);padding-top:20px;margin:22px 0 8px;flex-wrap:wrap}
+.historyHeading h3{font-size:17px;margin:0}
+.comparisonJump{display:inline-block;font-size:14px;margin-top:10px}
+@media(max-width:550px){.compareControls{grid-template-columns:1fr;gap:10px}.comparisonActions button{flex:1}.comparison{scroll-margin-top:75px}}

@@ -50,6 +50,75 @@ function selectEpoch(e){const value=Number(e);if(!models.get(selected)?.rows?.so
 function chart(target,rows,series,options={}){const el=$(target),points=rows.filter(r=>series.some(s=>num(r[s.key])));if(!points.length){el.innerHTML='<div class="empty">No saved metrics for this version yet.</div>';return}const vals=points.flatMap(r=>series.filter(s=>num(r[s.key])).map(s=>r[s.key]));if(num(options.target))vals.push(options.target);let min=Math.min(...vals),max=Math.max(...vals);if(min===max){min-=.1;max+=.1}const pad=(max-min)*.12;min=Math.max(0,min-pad);max+=pad;const left=53,right=574,top=19,bottom=216,e0=points[0].epoch,e1=points.at(-1).epoch;const X=e=>e1===e0?(left+right)/2:left+(e-e0)/(e1-e0)*(right-left),Y=v=>bottom-(v-min)/(max-min)*(bottom-top);let svg='<svg viewBox="0 0 610 260" role="img" aria-label="'+esc(target)+'">';for(let i=0;i<5;i++){let v=min+(max-min)*i/4,y=Y(v);svg+='<line x1="'+left+'" x2="'+right+'" y1="'+y+'" y2="'+y+'" stroke="#28364b" stroke-dasharray="3 4"/><text x="43" y="'+(y+4)+'" fill="#92a2b8" font-size="12" text-anchor="end">'+esc(options.percentage?pct(v):fmt(v,2))+'</text>'}for(let i=0;i<points.length;i++){if(i&&i!==points.length-1&&i%Math.ceil(points.length/7)!==0)continue;let p=points[i];svg+='<text x="'+X(p.epoch)+'" y="237" fill="#92a2b8" font-size="12" text-anchor="middle">'+p.epoch+'</text>'}
  if(num(options.target))svg+='<line x1="'+left+'" x2="'+right+'" y1="'+Y(options.target)+'" y2="'+Y(options.target)+'" stroke="#f0bd6b" stroke-dasharray="6 4"/><text x="'+right+'" y="'+(Y(options.target)-6)+'" fill="#f0bd6b" font-size="11" text-anchor="end">Target</text>';
  for(const [i,s] of series.entries()){const p=points.filter(r=>num(r[s.key]));if(!p.length)continue;svg+='<polyline fill="none" stroke="'+s.color+'" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" points="'+p.map(r=>X(r.epoch)+","+Y(r[s.key])).join(" ")+'"/>';for(const r of p){svg+='<circle cx="'+X(r.epoch)+'" cy="'+Y(r[s.key])+'" r="'+(r.epoch===epoch?5:2.5)+'" fill="'+s.color+'"><title>Epoch '+r.epoch+': '+esc(options.percentage?pct(r[s.key]):fmt(r[s.key]))+'</title></circle>'}svg+='<circle cx="'+(left+i*150)+'" cy="254" r="4" fill="'+s.color+'"/><text x="'+(left+10+i*150)+'" y="258" fill="#a5b6cb" font-size="11">'+esc(s.label)+'</text>'}svg+='</svg>';el.innerHTML=svg}
+
+// Checkpoint comparison is independent of the active model, checkpoint, and live telemetry.
+let comparisonState={a:null,b:null,epochA:"latest",epochB:"latest"};
+function comparisonDefaults(all,active){
+ const available=[...all.keys()].sort(sortVersions).filter(v=>all.get(v)?.rows?.some(r=>num(r.epoch)));
+ const b=available.includes(active)?active:available.at(-1)??null;
+ const a=available.filter(v=>sortVersions(v,b)<0).at(-1)??available.find(v=>v!==b)??b;
+ return {a,b,epochA:a===b?"best":"latest",epochB:"latest"};
+}
+function comparisonRow(m,choice){
+ const rows=(m?.rows||[]).filter(r=>num(r.epoch));
+ if(choice==="best")return best({rows})??null;
+ if(choice==="latest")return rows.reduce((a,r)=>!a||r.epoch>a.epoch?r:a,null);
+ return rows.find(r=>String(r.epoch)===String(choice))??null;
+}
+function comparisonMeasurements(a,ra,b,rb){
+ const ca=counts(a,ra),cb=counts(b,rb);
+ const fields=[
+ ["Validation accuracy",ra?.accuracy,rb?.accuracy,pct,d=>(d*100).toFixed(2)+" pp","higher"],
+ ["Validation loss",ra?.loss,rb?.loss,v=>fmt(v),d=>d.toFixed(3),"lower"],
+ ["Perplexity",ra?.perplexity,rb?.perplexity,v=>fmt(v,2),d=>d.toFixed(2),"lower"],
+ ["Paired answers",ca.paired,cb.paired,pair,d=>String(d),"higher"],
+ ["Good written answers",ca.written,cb.written,pair,d=>String(d),"higher"],
+ ["Training loss",ra?.train_loss,rb?.train_loss,v=>fmt(v),d=>d.toFixed(3),"lower"],
+ ["Validation tokens",ra?.targets,rb?.targets,int,d=>d.toLocaleString(),"context"],
+ ["Training tokens",ra?.train_targets,rb?.train_targets,int,d=>d.toLocaleString(),"context"],
+ ];
+ return fields.map(([label,x,y,display,deltaFormat,direction])=>{
+  const comparable=num(x)&&num(y),d=comparable?y-x:null;
+  // Deltas are raw measurements, never a cross-dataset winner classification.
+  const magnitude=comparable?deltaFormat(Math.abs(d)):"";
+  return {label,a:display(x),b:display(y),delta:comparable?(d>0?"+":d<0?"−":"")+magnitude:"—",direction};
+ });
+}
+function renderComparison(){
+ const versions=[...models.keys()].sort(sortVersions).filter(v=>models.get(v)?.rows?.some(r=>num(r.epoch)));
+ if(!versions.length){
+  for(const key of ["compareVersionA","compareVersionB","compareEpochA","compareEpochB","swapComparison","resetComparison"])$(key).disabled=true;
+  $("compareSummary").textContent="No saved checkpoint metrics available yet.";return;
+ }
+ const defaults=comparisonDefaults(models,selected);
+ if(!versions.includes(comparisonState.a)){comparisonState.a=defaults.a;comparisonState.epochA=defaults.epochA;}
+ if(!versions.includes(comparisonState.b)){comparisonState.b=defaults.b;comparisonState.epochB=defaults.epochB;}
+ const option=(value,label,current)=>'<option value="'+esc(value)+'"'+(String(value)===String(current)?' selected':'')+'>'+esc(label)+'</option>';
+ for(const side of ["A","B"]){
+  const vk=side.toLowerCase(),ek="epoch"+side,v=comparisonState[vk],m=models.get(v);
+  const vSelect=$("compareVersion"+side),eSelect=$("compareEpoch"+side);
+  vSelect.disabled=false;vSelect.innerHTML=versions.map(n=>option(n,"Nietzsche "+n,v)).join("");
+  const latest=comparisonRow(m,"latest"),bestRow=comparisonRow(m,"best");
+  if(!comparisonRow(m,comparisonState[ek]))comparisonState[ek]="latest";
+  eSelect.disabled=false;eSelect.innerHTML=option("latest","Latest saved · E"+latest.epoch,comparisonState[ek])+(bestRow?option("best","Best validation loss · E"+bestRow.epoch,comparisonState[ek]):"")+[...m.rows].filter(r=>num(r.epoch)).sort((a,b)=>b.epoch-a.epoch).map(r=>option(r.epoch,"Epoch "+r.epoch,comparisonState[ek])).join("");
+ }
+ const a=models.get(comparisonState.a),b=models.get(comparisonState.b),ra=comparisonRow(a,comparisonState.epochA),rb=comparisonRow(b,comparisonState.epochB);
+ $("swapComparison").disabled=false;$("resetComparison").disabled=false;
+ $("compareHeaderA").textContent="Nietzsche "+a.version+" · E"+(ra?.epoch??"—");
+ $("compareHeaderB").textContent="Nietzsche "+b.version+" · E"+(rb?.epoch??"—");
+ $("compareSummary").textContent=ra&&rb?"Nietzsche "+a.version+" E"+ra.epoch+" vs Nietzsche "+b.version+" E"+rb.epoch+(a.version===b.version&&ra.epoch===rb.epoch?" · same checkpoint":""):"Choose two saved checkpoints.";
+ $("comparisonMetrics").innerHTML=comparisonMeasurements(a,ra,b,rb).map(r=>'<tr><th scope="row">'+esc(r.label)+(r.direction==="context"?"":'<small class="metricDirection">'+esc(r.direction==="higher"?"Higher is better":"Lower is better")+'</small>')+'</th><td>'+esc(r.a)+'</td><td>'+esc(r.b)+'</td><td class="comparisonDelta">'+esc(r.delta)+'</td></tr>').join("");
+ $("compareCaution").textContent=(a.version===b.version?"Within-version changes are descriptive; confirm the validation dataset and scoring remained unchanged.":"Cross-version changes are descriptive, not a controlled benchmark. Validation datasets and scoring may differ; an identical held-out test is needed for a fair ranking.")+(num(ra?.targets)&&num(rb?.targets)&&ra.targets!==rb.targets?" These checkpoints report different validation-token counts.":"")+" A dash means the measurement is not available.";
+}
+function bindComparison(){
+ for(const side of ["A","B"]){
+  $("compareVersion"+side).onchange=e=>{comparisonState[side.toLowerCase()]=e.target.value;comparisonState["epoch"+side]="latest";renderComparison()};
+  $("compareEpoch"+side).onchange=e=>{comparisonState["epoch"+side]=e.target.value;renderComparison()};
+ }
+ $("swapComparison").onclick=()=>{const {a,b,epochA,epochB}=comparisonState;comparisonState={a:b,b:a,epochA:epochB,epochB:epochA};renderComparison()};
+ $("resetComparison").onclick=()=>{comparisonState=comparisonDefaults(models,selected);renderComparison()};
+}
+
 function render(){const versions=[...models.keys()].sort(sortVersions);$("versions").innerHTML=versions.map(v=>'<button data-version="'+esc(v)+'" class="'+(v===selected?"active":"")+'">Nietzsche '+esc(v)+'</button>').join("");for(const b of $("versions").querySelectorAll("button"))b.onclick=()=>selectVersion(b.dataset.version);
  const m=models.get(selected)||{version:selected,rows:[],tests:{}};const rows=m.rows||[];const resolved=latestEpochSelection(rows,epoch,followLatest);epoch=resolved.epoch;followLatest=resolved.follow;$("followLatest").checked=followLatest;$("followLatest").disabled=!rows.length;$("followState").textContent=followLatest?"Following latest saved checkpoint":"Pinned to epoch "+epoch;$("followModel").hidden=!versionPinned;$("modelFollowState").textContent=versionPinned?"Model selected manually":"Following active saved model";const r=rows.find(r=>r.epoch===epoch)||null;const b=best(m);
  $("modelTitle").textContent=selected?"Nietzsche "+selected:"Nietzsche";$("modelNote").textContent=status(m)+(m.latestWeight?(m.inventoryPartial?" · latest observed weight E":" · latest saved weight E")+m.latestWeight:"");
@@ -59,12 +128,13 @@ function render(){const versions=[...models.keys()].sort(sortVersions);$("versio
  chart("lossChart",rows,[{key:"loss",color:"#42dbbc",label:"Validation loss"},{key:"train_loss",color:"#79a7ff",label:"Training loss"}],{target:2});chart("accuracyChart",rows,[{key:"accuracy",color:"#42dbbc",label:"Validation accuracy"}],{target:.6,percentage:true});
  const cfg=m.run||m.report?.training||{};const c=counts(m,r);$("details").innerHTML=[detail("Saved metric epochs",int(rows.length)),detail("Weight files in Drive",(m.inventoryPartial?"At least ":"")+int(m.weights)),detail("Best validation epoch",b?"E"+b.epoch:"—"),detail("Training loss",fmt(r?.train_loss)),detail("Validation tokens",int(r?.targets)),detail("Training tokens",int(r?.train_targets)),detail("Epoch duration",num(r?.seconds)?fmt(r.seconds,1)+" s":"—"),detail("Factual answers",pair(r?.factual)),detail("Original / reverse",pair(c.original)+" · "+pair(c.reverse)),detail("Training algorithm",cfg.algorithm||"—"),detail("Learning rate",cfg.lr??"—"),detail("Batch size",cfg.batch??"—"),detail("Parent",cfg.parent_version?"v"+cfg.parent_version+" E"+cfg.parent_epoch:m.report?.parent?.version?"v"+m.report.parent.version+" E"+m.report.parent.epoch:"—"),detail("Report updated",m.reportModified?new Date(m.reportModified).toLocaleString():"—")].join("");
  $("runNote").textContent=[m.report?.possible_overfitting?"Overfitting flagged.":null,m.report?.summary,m.report?.reason,m.report?.validation_trend].filter(Boolean).join(" ")||"No saved review yet. Metrics appear once the trainer writes JSON to Google Drive.";if(m.inventoryPartial)$("runNote").textContent+=" Folder listing is bounded; observed checkpoint counts may be incomplete. The evaluation report is shown independently.";
+ renderComparison();
  $("compareBody").innerHTML=versions.map(v=>{const n=models.get(v),p=best(n),c=counts(n,p);return '<tr data-model="'+esc(v)+'" tabindex="0" class="'+(v===selected?"selected":"")+'"><td>Nietzsche '+esc(v)+'</td><td>'+esc(p?.epoch??"—")+'</td><td>'+fmt(p?.loss)+'</td><td>'+pct(p?.accuracy)+'</td><td>'+fmt(p?.perplexity,2)+'</td><td>'+pair(c.paired)+'</td><td>'+pair(c.written)+'</td><td>'+esc(status(n))+'</td></tr>'}).join("")||'<tr><td colspan="8">Waiting for Drive connection.</td></tr>';for(const a of $("compareBody").querySelectorAll("tr[data-model]")){a.onclick=()=>selectVersion(a.dataset.model);a.onkeydown=e=>{if(e.key==="Enter")selectVersion(a.dataset.model)}}
  $("epochBody").innerHTML=[...rows].reverse().map(p=>{const c=counts(m,p);return '<tr data-epoch="'+p.epoch+'" tabindex="0" class="'+(p.epoch===epoch?"selected":"")+'"><td>E'+p.epoch+(p.epoch===b?.epoch?" · best":"")+'</td><td>'+fmt(p.train_loss)+'</td><td>'+fmt(p.loss)+'</td><td>'+pct(p.accuracy)+'</td><td>'+fmt(p.perplexity,2)+'</td><td>'+pair(c.paired)+'</td><td>'+pair(c.written)+'</td><td>'+ (num(p.seconds)?fmt(p.seconds,1)+" s":"—")+'</td></tr>'}).join("")||'<tr><td colspan="8">No saved epoch metrics available.</td></tr>';for(const a of $("epochBody").querySelectorAll("tr[data-epoch]")){a.onclick=()=>selectEpoch(a.dataset.epoch);a.onkeydown=e=>{if(e.key==="Enter")selectEpoch(a.dataset.epoch)}}
  const t=testFor(m,epoch);$("testLabel").textContent=t?"Epoch "+epoch:"No test recorded";$("tests").innerHTML=Array.isArray(t?.items)?t.items.map(i=>'<div class="answer"><strong>'+esc(i.question||"Question")+'</strong><p>Expected: '+esc(i.key||"—")+' · response: '+esc(i.generated||"—")+'</p><span class="badge">Original margin '+fmt(i.original_margin)+' · Reverse margin '+fmt(i.reverse_margin)+' · Written: <b class="'+(i.good_written===true?"yes":i.good_written===false?"no":"")+'">'+(i.good_written===true?"Pass":i.good_written===false?"Fail":"Not scored")+'</b></span></div>').join(""):'<div class="empty">No detailed question evaluation saved for this checkpoint.</div>';
  $("sourceLinks").innerHTML=[m.reportUrl?['Evaluation report',m.reportUrl]:null,m.url?['Checkpoint folder',m.url]:null,reportFolder?['All evaluation reports',reportFolder]:null].filter(Boolean).map(([label,url])=>safeUrl(url)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(url)+'">'+esc(label)+'</a>':"").join(" · ");
 }
-$("refresh").onclick=()=>{refresh(true);pollLive()};$("epochSelect").onchange=e=>selectEpoch(e.target.value);$("followLatest").onchange=e=>{followLatest=e.target.checked;if(!followLatest)versionPinned=true;render()};$("followModel").onclick=()=>{versionPinned=false;followLatest=true;epoch=null;selectDefaultModel();render()};render();refresh();setInterval(()=>{if(!document.hidden)refresh()},REFRESH_MS);document.addEventListener("visibilitychange",()=>{if(!document.hidden&&(!lastSync||Date.now()-lastSync>=REFRESH_MS))refresh()});
+$("refresh").onclick=()=>{refresh(true);pollLive()};$("epochSelect").onchange=e=>selectEpoch(e.target.value);$("followLatest").onchange=e=>{followLatest=e.target.checked;if(!followLatest)versionPinned=true;render()};$("followModel").onclick=()=>{versionPinned=false;followLatest=true;epoch=null;selectDefaultModel();render()};bindComparison();render();refresh();setInterval(()=>{if(!document.hidden)refresh()},REFRESH_MS);document.addEventListener("visibilitychange",()=>{if(!document.hidden&&(!lastSync||Date.now()-lastSync>=REFRESH_MS))refresh()});
 
 let liveRecord=null, liveBusy=false, liveError=null;
  let stepObservation=null,observedStepRate=null;
