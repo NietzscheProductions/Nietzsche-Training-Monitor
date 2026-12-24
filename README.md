@@ -47,3 +47,5 @@ The repository root contains a public launch page that directs authorized visito
 ## Error states
 
 Ordinary telemetry errors and stale active heartbeats display a red error-only telemetry panel. A reported unexpected stop or critical trainer failure applies a red theme across the page and hides unreliable live metrics; the last confirmed critical state remains visible through connection failures until the trainer reports a new healthy state.
+
+Folder contents use the Drive fetch action's bounded folder JSON response, so the monitor does not depend on the optional standalone folder-listing action.

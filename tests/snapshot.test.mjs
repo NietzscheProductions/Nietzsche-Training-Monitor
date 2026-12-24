@@ -5,11 +5,11 @@ const base="https://example.invalid";
 const env={DRIVE_CONNECTOR_ID:"fixture-connector",REPORTS_FOLDER_URL:"https://drive.google.com/drive/folders/example_reports",MODEL_FOLDERS_JSON:JSON.stringify({"0.9":"https://drive.google.com/drive/folders/example_model"})};
 const success=structuredContent=>({status:"success",result:{content:[],structuredContent}});
 const binding={
-  getContext:async()=>({status:"success",connectors:[{connectorId:"fixture-connector",policy:"enabled",tools:["search","list_folder","fetch"].map(actionName=>({actionName,inputSchema:{}}))}]}),
+  getContext:async()=>({status:"success",connectors:[{connectorId:"fixture-connector",policy:"enabled",tools:["search","fetch"].map(actionName=>({actionName,inputSchema:{}}))}]}),
   invoke:async(cid,action,args)=>{
     assert.equal(cid,"fixture-connector");
     if(action==="search")return success({results:[]});
-    if(action==="list_folder")return success({files:args.url.endsWith("example_reports")?[{id:"report_fixture",title:"Nietzsche_09_E0010_evaluation.json",size:"1000"}]:[]});
+    if(action==="fetch"&&args.url.includes("/drive/folders/")){assert.equal(args.download_raw_file,undefined);return success({content:JSON.stringify({files:args.url.endsWith("example_reports")?[{id:"report_fixture",title:"Nietzsche_09_E0010_evaluation.json",size:"1000"}]:[]})})}
     if(action==="fetch")return success({b64_string:Buffer.from(JSON.stringify({version:"0.9",end:10,rows:[{epoch:7,accuracy:.5,loss:2.9,perplexity:18.2},{epoch:10,accuracy:.52,loss:2.6,perplexity:13.46,train_loss:2.4}],tests:{7:{counts:{both_correct:15},good_written:8},10:{counts:{both_correct:12},good_written:10}}})).toString("base64")});
     throw Error("Unexpected action: "+action);
   }

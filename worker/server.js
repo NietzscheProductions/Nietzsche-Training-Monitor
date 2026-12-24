@@ -24,9 +24,17 @@ async function snapshot(binding, env){
  const {connectorId:CID,reports:REPORTS,folders:KNOWN}=privateConfig(env);
  if(!binding?.invoke)throw new AppError("binding_unavailable","Google Drive access is unavailable for this request.");
  let hints=null;try{const context=await binding.getContext?.();if(context?.status==="success"){const c=context.connectors?.find(x=>x.connectorId===CID);if(c?.policy==="disabled")throw new AppError("connector_access_disabled","Google Drive is disabled by workspace policy.");hints=c?.tools||null}}catch(e){if(e instanceof AppError)throw e;}
- function action(key){const m=hints?.filter(x=>x.actionName===key||x.actionName.endsWith("_"+key));if(m?.length===1)return m[0].actionName;if(m?.length>1)throw new AppError("tool_not_found","Drive action is ambiguous.");return key}
+ function action(key){const m=(Array.isArray(hints)?hints:[]).filter(x=>typeof x.actionName==="string"&&(x.actionName===key||x.actionName.endsWith("_"+key)));if(m?.length===1)return m[0].actionName;if(m?.length>1)throw new AppError("tool_not_found","Drive action is ambiguous.");return key}
  async function invoke(key,args){let r;try{r=await binding.invoke(CID,action(key),args)}catch{throw new AppError("upstream_error","Drive did not return a confirmed result. Try again.")};if(r?.status!=="success")throw new AppError(r?.status||"upstream_error",bounded(r?.message,180)||"Drive read failed.");return data(r.result)}
- async function list(url){const r=await invoke("list_folder",{url,top_k:100});if(!Array.isArray(r?.files))throw new AppError("tool_error","Drive did not return a folder listing.");return r.files}
+ async function list(url){
+  // Sites exposes Drive fetch even when its standalone list_folder action is unavailable.
+  // The connector's folder fetch returns a bounded JSON document containing files.
+  if(typeof url!=="string"||!/^https:\/\/drive\.google\.com\/drive\/folders\/[\w-]+(?:\?[^\s]*)?$/.test(url))throw new AppError("invalid_request","Invalid Drive folder.");
+  const r=await invoke("fetch",{url});let listing=r;
+  if(!Array.isArray(listing?.files)&&typeof r?.content==="string"&&r.content.length<=800000){try{listing=JSON.parse(r.content)}catch{}}
+  if(!Array.isArray(listing?.files))throw new AppError("tool_error","Google Drive did not return folder contents.");
+  return listing.files.slice(0,100);
+ }
  async function jsonFile(f){if(Number(f.size)>1200000)throw new AppError("tool_error","JSON report exceeds the read limit.");const url=fileUrl(f);if(!url)throw new AppError("tool_error","Invalid report identifier.");const r=await invoke("fetch",{url,download_raw_file:true,include_base64:true});if(r?.b64_string){const bytes=Uint8Array.from(atob(r.b64_string),c=>c.charCodeAt(0));return JSON.parse(new TextDecoder().decode(bytes))}if(typeof r?.content==="string"&&r.content)return JSON.parse(r.content);throw new AppError("tool_error","JSON metrics are unavailable.")}
  const errors=[],folders={...KNOWN},groups={};let search;
  try{search=await invoke("search",{query:"Nietzsche-",item_type:"folder",topn:100});for(const f of search?.results||[]){const match=basename(f).match(/^Nietzsche-(\d{2,})$/i);const url=folderUrl(f);if(match&&url)folders["0."+Number(match[1])]=url}}catch(e){if(e.status==="reauthentication_required")throw e;errors.push("Version discovery unavailable")}
@@ -46,7 +54,7 @@ async function liveTelemetry(binding,env){
  const {connectorId}=privateConfig(env), url=env?.LIVE_TELEMETRY_URL;
  if(typeof url!=="string"||!/^https:\/\/drive\.google\.com\/file\/d\/[\w-]+\/view$/.test(url))throw new AppError("configuration_required","Live trainer connection is not configured.");
  if(!binding?.invoke)throw new AppError("binding_unavailable","Connect Google Drive to receive live progress.");
- let action="fetch";try{const c=await binding.getContext?.();const actions=c?.connectors?.find(x=>x.connectorId===connectorId)?.tools||[];const a=actions.filter(x=>x.actionName==="fetch"||x.actionName.endsWith("_fetch"));if(a.length===1)action=a[0].actionName;else if(a.length>1)throw new AppError("tool_not_found","Ambiguous Drive fetch.")}catch(e){if(e instanceof AppError)throw e;}
+ let action="fetch";try{const c=await binding.getContext?.();const actions=c?.connectors?.find(x=>x.connectorId===connectorId)?.tools||[];const a=(Array.isArray(actions)?actions:[]).filter(x=>typeof x.actionName==="string"&&(x.actionName==="fetch"||x.actionName.endsWith("_fetch")));if(a.length===1)action=a[0].actionName;else if(a.length>1)throw new AppError("tool_not_found","Ambiguous Drive fetch.")}catch(e){if(e instanceof AppError)throw e;}
  const r=await binding.invoke(connectorId,action,{url,download_raw_file:true,include_base64:true});
  if(r?.status!=="success")throw new AppError(r?.status||"upstream_error","Unable to fetch live telemetry.");
  const raw=data(r.result);let j;
