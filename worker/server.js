@@ -20,7 +20,7 @@ function projectTests(t){const out={};for(const [e,x] of Object.entries(t||{}).s
 function config(x){if(!x||typeof x!=="object")return {};return Object.fromEntries(["algorithm","lr","batch","parent_version","parent_epoch","epochs","rank","qa_rows","rehearsal_rows","scale"].filter(k=>typeof x[k]==="string"||N(x[k])).map(k=>[k,typeof x[k]==="string"?bounded(x[k],350):x[k]]))}
 function report(j){return {end:N(j.end)?j.end:undefined,best_loss_epoch:N(j.best_loss_epoch)?j.best_loss_epoch:undefined,training_status:bounded(j.training_status,70),possible_overfitting:j.possible_overfitting===true,summary:bounded(j.summary),reason:bounded(j.reason),validation_trend:bounded(j.validation_trend),parent:j.parent?{version:bounded(j.parent.version,20),epoch:N(j.parent.epoch)?j.parent.epoch:undefined}:undefined,training:config(j.training)}}
 const asJSON=(body,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
-async function snapshot(binding, env, priorRevision=""){
+async function snapshot(binding, env, priorRevision="",historyRequest=null){
  const {connectorId:CID,reports:REPORTS,folders:KNOWN}=privateConfig(env);
  if(!binding?.invoke)throw new AppError("binding_unavailable","Google Drive access is unavailable for this request.");
  let hints=null;try{const context=await binding.getContext?.();if(context?.status==="success"){const c=context.connectors?.find(x=>x.connectorId===CID);if(c?.policy==="disabled")throw new AppError("connector_access_disabled","Google Drive is disabled by workspace policy.");hints=c?.tools||null}}catch(e){if(e instanceof AppError)throw e;}
@@ -53,10 +53,30 @@ async function snapshot(binding, env, priorRevision=""){
   }catch(e){if(e.status==="reauthentication_required")throw e;return boundedFiles}
  }
  async function jsonFile(f){if(Number(f.size)>1200000)throw new AppError("tool_error","JSON report exceeds the read limit.");const url=fileUrl(f);if(!url)throw new AppError("tool_error","Invalid report identifier.");const r=await invoke("fetch",{url,download_raw_file:true,include_base64:true});if(r?.b64_string){const bytes=Uint8Array.from(atob(r.b64_string),c=>c.charCodeAt(0));return JSON.parse(new TextDecoder().decode(bytes))}if(typeof r?.content==="string"&&r.content)return JSON.parse(r.content);throw new AppError("tool_error","JSON metrics are unavailable.")}
- const errors=[],folders={...KNOWN},groups={};let search;
+ const errors=[],folders={...KNOWN},groups={};
+ const files=await list(REPORTS);if(files.partial)errors.push("Report folder listing may be incomplete");for(const f of files){const m=basename(f).match(/^Nietzsche_(\d+)_E(\d+)_evaluation\.json$/i);if(m)(groups["0."+Number(m[1])]??=[]).push({file:f,end:Number(m[2])})}
+ const historyKey=f=>JSON.stringify([f.id||"",f.modified_time||f.updated_at||"",String(f.size||"")]);
+ if(historyRequest){
+  const {version,ends}=historyRequest;
+  if(!/^0\.\d+$/.test(version)||!Array.isArray(ends)||ends.length<1||ends.length>4||ends.some(e=>!Number.isSafeInteger(e)||e<0))throw new AppError("invalid_request","Choose up to four recorded report epochs.");
+  const batches=[];
+  for(const end of [...new Set(ends)]){
+   const matches=(groups[version]||[]).filter(x=>x.end===end);
+   if(matches.length!==1)continue;
+   const f=matches[0].file;
+   try{
+    const j=await jsonFile(f);
+    if(String(j.version)!==version||j.end!==end||!Array.isArray(j.rows))continue;
+    const rows=j.rows.filter(r=>Number.isSafeInteger(r.epoch)&&r.epoch>=0&&r.epoch<=end).slice(-5000).map(r=>projectRow(r,version));
+    batches.push({end,key:historyKey(f),rows});
+   }catch(e){if(e.status==="reauthentication_required")throw e;}
+  }
+  return {status:"success",version,batches};
+ }
+ let search;
  const readyFolder=env?.TRAINER_RESERVATIONS_FOLDER_URL;
  try{search=await invoke("search",{query:"Nietzsche-",item_type:"folder",topn:100});for(const f of search?.results||[]){const match=basename(f).match(/^Nietzsche-(\d{2,})$/i);const url=folderUrl(f);if(match&&url)folders["0."+Number(match[1])]=url}}catch(e){if(e.status==="reauthentication_required")throw e;errors.push("Version discovery unavailable")}
- const files=await list(REPORTS);if(files.partial)errors.push("Report folder listing may be incomplete");for(const f of files){const m=basename(f).match(/^Nietzsche_(\d+)_E(\d+)_evaluation\.json$/i);if(m)(groups["0."+Number(m[1])]??=[]).push({file:f,end:Number(m[2])})}
+
  const versions=[...new Set([...Object.keys(folders),...Object.keys(groups)])].sort((a,b)=>Number(a.split(".")[1])-Number(b.split(".")[1])).slice(-12);
  // Read folder inventories first. Identical inventories need no repeat report/epoch-file downloads.
  const inventories=new Map();let fi=0;
@@ -86,7 +106,7 @@ async function snapshot(binding, env, priorRevision=""){
   }catch(e){if(e.status==="reauthentication_required")throw e;errors.push("Trainer reservation could not be read")}
  }
  const models=[];let i=0;
- async function loadVersion(v){const m={version:v,url:folders[v],rows:[],tests:{}};const reports=(groups[v]||[]).sort((a,b)=>b.end-a.end);if(reports.length){const f=reports[0].file;try{const j=await jsonFile(f);if(String(j.version)!==v)throw new Error("Report version mismatch");m.report=report(j);m.reportUrl=fileUrl(f);m.reportModified=f.modified_time;m.rows=Array.isArray(j.rows)?j.rows.filter(x=>N(x.epoch)).slice(-150).map(r=>projectRow(r,v)):[];m.tests=projectTests(j.tests)}catch(e){if(e.status==="reauthentication_required")throw e;errors.push(v+" evaluation report unavailable")}}
+ async function loadVersion(v){const m={version:v,url:folders[v],rows:[],tests:{}};const reports=(groups[v]||[]).sort((a,b)=>b.end-a.end);m.historyReports=reports.map(({file,end})=>({end,key:historyKey(file)}));m.historyListingPartial=!!files.partial;if(reports.length){const f=reports[0].file;try{const j=await jsonFile(f);if(String(j.version)!==v)throw new Error("Report version mismatch");m.report=report(j);m.reportUrl=fileUrl(f);m.reportModified=f.modified_time;m.rows=Array.isArray(j.rows)?j.rows.filter(x=>N(x.epoch)).slice(-150).map(r=>projectRow(r,v)):[];m.tests=projectTests(j.tests)}catch(e){if(e.status==="reauthentication_required")throw e;errors.push(v+" evaluation report unavailable")}}
  if(m.url&&inventories.has(v)){try{const ff=inventories.get(v),weights=ff.filter(f=>/^epoch-\d+\.(npz|pt)$/i.test(basename(f)));m.files=ff.length;m.inventoryPartial=!!ff.partial;m.weights=weights.length;m.latestWeight=weights.map(f=>Number(basename(f).match(/\d+/)[0])).reduce((a,b)=>Math.max(a,b),0);const run=ff.find(f=>basename(f)==="run.json");if(run){try{m.run=config(await jsonFile(run))}catch(e){errors.push(v+" run configuration unavailable")}}
  const rowMap=new Map(m.rows.map(x=>[x.epoch,x]));const mf=ff.filter(f=>/^epoch-\d+\.json$/i.test(basename(f))&&Number(basename(f).match(/\d+/)[0])>(m.report?.end||0)).sort((a,b)=>Number(basename(b).match(/\d+/)[0])-Number(basename(a).match(/\d+/)[0])).slice(0,20);
  // Bounded concurrent reads only for JSON metrics, never model weights.
@@ -119,7 +139,11 @@ async function liveTelemetry(binding,env){
  return {status:"success",heartbeat,checkedAt:new Date().toISOString()};
 }
 async function handler(request,env,ctx){const u=new URL(request.url);if(request.method==="GET"){let content,mime;if(u.pathname==="/"){content=HTML;mime="text/html; charset=utf-8"}else if(u.pathname==="/style.css"){content=CSS;mime="text/css; charset=utf-8"}else if(u.pathname==="/app.js"){content=JS;mime="text/javascript; charset=utf-8"}else return new Response("Not found",{status:404});return new Response(content,{headers:{"Content-Type":mime,"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'"}})}
- if(!["/api/snapshot","/api/live"].includes(u.pathname)||request.method!=="POST")return asJSON({status:"invalid_request",message:"Not found."},404);
+ if(!["/api/snapshot","/api/live","/api/history"].includes(u.pathname)||request.method!=="POST")return asJSON({status:"invalid_request",message:"Not found."},404);
  if(request.headers.get("origin")!==u.origin)return asJSON({status:"invalid_request",message:"Same-origin requests only."},403);
- try{return asJSON(u.pathname==="/api/live"?await liveTelemetry(ctx?.props?.CONNECTORS,env):await snapshot(ctx?.props?.CONNECTORS,env,/^[0-9a-f]{64}$/.test(request.headers.get("X-Snapshot-Revision")||"")?request.headers.get("X-Snapshot-Revision"):""))}catch(e){return asJSON({status:e.status||"upstream_error",message:bounded(e.message,220)||"Could not refresh.",connect:e.status==="reauthentication_required"},e.status==="reauthentication_required"?401:502)}}
+ try{if(u.pathname==="/api/history"){
+  let req;try{req=await request.json()}catch{return asJSON({status:"invalid_request",message:"Invalid history request."},400)}
+  if(!req||typeof req.version!=="string"||!/^0\.\d+$/.test(req.version)||!Array.isArray(req.ends)||req.ends.length<1||req.ends.length>4||req.ends.some(x=>!Number.isSafeInteger(x)||x<0))return asJSON({status:"invalid_request",message:"Invalid report selection."},400);
+  return asJSON(await snapshot(ctx?.props?.CONNECTORS,env,"",req));
+ }return asJSON(u.pathname==="/api/live"?await liveTelemetry(ctx?.props?.CONNECTORS,env):await snapshot(ctx?.props?.CONNECTORS,env,/^[0-9a-f]{64}$/.test(request.headers.get("X-Snapshot-Revision")||"")?request.headers.get("X-Snapshot-Revision"):""))}catch(e){return asJSON({status:e.status||"upstream_error",message:bounded(e.message,220)||"Could not refresh.",connect:e.status==="reauthentication_required"},e.status==="reauthentication_required"?401:502)}}
 export default {fetch:handler};

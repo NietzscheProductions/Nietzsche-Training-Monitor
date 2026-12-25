@@ -43,3 +43,5 @@ body.criticalMode .metric.pass{border-color:#d97480}
 .historyHeading h3{font-size:17px;margin:0}
 .comparisonJump{display:inline-block;font-size:14px;margin-top:10px}
 @media(max-width:550px){.compareControls{grid-template-columns:1fr;gap:10px}.comparisonActions button{flex:1}.comparison{scroll-margin-top:75px}}
+
+.historyChartHeading{margin:18px 0 12px}.historyChartHeading p.muted{margin:0;font-size:14px;line-height:1.5}

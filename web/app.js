@@ -41,15 +41,65 @@ async function refresh(force=false){if(inflight)return;inflight=true;$("refresh"
  if(!data.unchanged)liveReservation=data.reservation||null;
  for(const m of data.models||[]){let old=models.get(m.version);if(!m.rows?.length&&old?.rows?.length){m.rows=old.rows;m.tests=old.tests;m.report=old.report;m.reportUrl=old.reportUrl;m.reportModified=old.reportModified;}models.set(m.version,m)}
  reportFolder=data.reportFolder||reportFolder; errors=data.errors||[];lastSync=new Date(data.checkedAt);$("lastSync").textContent=lastSync.toLocaleString();
- const switched=selectDefaultModel();if(!data.unchanged||switched)render();
+ const switched=selectDefaultModel();if(!data.unchanged||switched)render();else advanceChartHistory();
  $("connection").className=errors.length?"state error":"state live";$("connection").innerHTML="<i></i> "+(errors.length?"Partial sync":"Drive connected");
  $("notice").className="notice "+(errors.length?"warning":"good");$("notice").textContent=errors.length?"Some sources could not be refreshed. Available records are shown; missing or older data is not estimated. "+errors.slice(0,3).join(" / "):"Showing latest saved reports and checkpoint metrics. Live trainer activity appears separately above.";
  }catch(e){$("connection").className="state error";$("connection").innerHTML="<i></i> Sync unavailable";$("notice").className="notice warning";$("notice").textContent="Unable to refresh Google Drive. "+(lastSync?"Previously loaded results are stale. ":"")+e.message;if(e.connect){const a=document.createElement("a");a.href="/signin-with-chatgpt?return_to=/";a.target="_top";a.textContent=" Connect Google Drive";$("notice").append(a)}render()}finally{inflight=false;$("refresh").disabled=false}}
 function selectVersion(v){if(!models.has(v))return;selected=v;versionPinned=true;epoch=null;followLatest=true;render()}
 function selectEpoch(e){const value=Number(e);if(!models.get(selected)?.rows?.some(r=>r.epoch===value))return;epoch=value;followLatest=false;versionPinned=true;render()}
-function chart(target,rows,series,options={}){const el=$(target),points=rows.filter(r=>series.some(s=>num(r[s.key])));if(!points.length){el.innerHTML='<div class="empty">No saved metrics for this version yet.</div>';return}const vals=points.flatMap(r=>series.filter(s=>num(r[s.key])).map(s=>r[s.key]));if(num(options.target))vals.push(options.target);let min=Math.min(...vals),max=Math.max(...vals);if(min===max){min-=.1;max+=.1}const pad=(max-min)*.12;min=Math.max(0,min-pad);max+=pad;const left=53,right=574,top=19,bottom=216,e0=points[0].epoch,e1=points.at(-1).epoch;const X=e=>e1===e0?(left+right)/2:left+(e-e0)/(e1-e0)*(right-left),Y=v=>bottom-(v-min)/(max-min)*(bottom-top);let svg='<svg viewBox="0 0 610 260" role="img" aria-label="'+esc(target)+'">';for(let i=0;i<5;i++){let v=min+(max-min)*i/4,y=Y(v);svg+='<line x1="'+left+'" x2="'+right+'" y1="'+y+'" y2="'+y+'" stroke="#28364b" stroke-dasharray="3 4"/><text x="43" y="'+(y+4)+'" fill="#92a2b8" font-size="12" text-anchor="end">'+esc(options.percentage?pct(v):fmt(v,2))+'</text>'}for(let i=0;i<points.length;i++){if(i&&i!==points.length-1&&i%Math.ceil(points.length/7)!==0)continue;let p=points[i];svg+='<text x="'+X(p.epoch)+'" y="237" fill="#92a2b8" font-size="12" text-anchor="middle">'+p.epoch+'</text>'}
+function chart(target,rows,series,options={}){const el=$(target),points=rows.filter(r=>series.some(s=>num(r[s.key])));if(!points.length){el.innerHTML='<div class="empty">No saved metrics for this version yet.</div>';return}const vals=points.flatMap(r=>series.filter(s=>num(r[s.key])).map(s=>r[s.key]));if(num(options.target))vals.push(options.target);let min=Math.min(...vals),max=Math.max(...vals);if(min===max){min-=.1;max+=.1}const pad=(max-min)*.12;min=Math.max(0,min-pad);max+=pad;const left=53,right=574,top=19,bottom=216,e0=0,e1=Math.max(1,options.latestEpoch||0,points.at(-1).epoch);const X=e=>e1===e0?(left+right)/2:left+(e-e0)/(e1-e0)*(right-left),Y=v=>bottom-(v-min)/(max-min)*(bottom-top);let svg='<svg viewBox="0 0 610 260" role="img" aria-label="'+esc(target)+'">';for(let i=0;i<5;i++){let v=min+(max-min)*i/4,y=Y(v);svg+='<line x1="'+left+'" x2="'+right+'" y1="'+y+'" y2="'+y+'" stroke="#28364b" stroke-dasharray="3 4"/><text x="43" y="'+(y+4)+'" fill="#92a2b8" font-size="12" text-anchor="end">'+esc(options.percentage?pct(v):fmt(v,2))+'</text>'}const ticks=[...new Set(Array.from({length:7},(_,i)=>Math.round(e1*i/6)))];for(const e of ticks){svg+='<text x="'+X(e)+'" y="237" fill="#92a2b8" font-size="12" text-anchor="middle">'+e+'</text>'}
+
  if(num(options.target))svg+='<line x1="'+left+'" x2="'+right+'" y1="'+Y(options.target)+'" y2="'+Y(options.target)+'" stroke="#f0bd6b" stroke-dasharray="6 4"/><text x="'+right+'" y="'+(Y(options.target)-6)+'" fill="#f0bd6b" font-size="11" text-anchor="end">Target</text>';
- for(const [i,s] of series.entries()){const p=points.filter(r=>num(r[s.key]));if(!p.length)continue;svg+='<polyline fill="none" stroke="'+s.color+'" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" points="'+p.map(r=>X(r.epoch)+","+Y(r[s.key])).join(" ")+'"/>';for(const r of p){svg+='<circle cx="'+X(r.epoch)+'" cy="'+Y(r[s.key])+'" r="'+(r.epoch===epoch?5:2.5)+'" fill="'+s.color+'"><title>Epoch '+r.epoch+': '+esc(options.percentage?pct(r[s.key]):fmt(r[s.key]))+'</title></circle>'}svg+='<circle cx="'+(left+i*150)+'" cy="254" r="4" fill="'+s.color+'"/><text x="'+(left+10+i*150)+'" y="258" fill="#a5b6cb" font-size="11">'+esc(s.label)+'</text>'}svg+='</svg>';el.innerHTML=svg}
+ for(const [i,s] of series.entries()){const p=points.filter(r=>num(r[s.key]));if(!p.length)continue;let segment=[];const draw=()=>{if(segment.length>1)svg+='<polyline fill="none" stroke="'+s.color+'" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="'+segment.map(r=>X(r.epoch)+","+Y(r[s.key])).join(" ")+'"/>';segment=[]};for(const r of p){if(segment.length&&r.epoch!==segment.at(-1).epoch+1)draw();segment.push(r)}draw();for(const r of p){svg+='<circle cx="'+X(r.epoch)+'" cy="'+Y(r[s.key])+'" r="'+(r.epoch===epoch?5:2.5)+'" fill="'+s.color+'"><title>Epoch '+r.epoch+': '+esc(options.percentage?pct(r[s.key]):fmt(r[s.key]))+'</title></circle>'}svg+='<circle cx="'+(left+i*150)+'" cy="254" r="4" fill="'+s.color+'"/><text x="'+(left+10+i*150)+'" y="258" fill="#a5b6cb" font-size="11">'+esc(s.label)+'</text>'}svg+='</svg>';el.innerHTML=svg}
+
+
+// Historical reports are loaded in small batches and retained in this browser tab.
+const chartHistoryCache=new Map();let historyBusy=false,historyRetryAt=0;
+function allChartRows(m,cache=chartHistoryCache){
+ const map=new Map();
+ for(const r of [...(m?.historyReports||[])].reverse()){
+  for(const p of cache.get(r.key)||[])if(Number.isSafeInteger(p.epoch)&&p.epoch>=0)map.set(p.epoch,p);
+ }
+ for(const r of m?.rows||[])if(Number.isSafeInteger(r.epoch)&&r.epoch>=0)map.set(r.epoch,r);
+ return [...map.values()].sort((a,b)=>a.epoch-b.epoch);
+}
+function missingHistory(m,cache=chartHistoryCache){
+ return (m?.historyReports||[]).filter(r=>!cache.has(r.key)).sort((a,b)=>a.end-b.end);
+}
+function seedHistory(m){
+ const latest=m?.historyReports?.find(r=>r.end===m.report?.end);
+ if(latest&&!chartHistoryCache.has(latest.key)){
+  const rows=(m.rows||[]).filter(r=>r.epoch<=latest.end);
+  if(rows.some(r=>r.epoch===latest.end))chartHistoryCache.set(latest.key,rows);
+ }
+}
+function renderHistoryCharts(){
+ const m=models.get(selected);seedHistory(m);
+ const rows=allChartRows(m),last=rows.at(-1)?.epoch??0,remaining=missingHistory(m).length;
+ chart("lossChart",rows,[{key:"loss",color:"#42dbbc",label:"Validation loss"},{key:"train_loss",color:"#79a7ff",label:"Training loss"}],{target:2,latestEpoch:last});
+ chart("accuracyChart",rows,[{key:"accuracy",color:"#42dbbc",label:"Validation accuracy"}],{target:.6,percentage:true,latestEpoch:last});
+ const first=rows[0]?.epoch,missing=rows.length?last-first+1-rows.length:0;
+ $("chartHistoryInfo").textContent=rows.length?"Epoch 0–"+last+" · "+rows.length+" saved epochs"+(first>0?" · no epoch 0 measurement": "")+(remaining?" · loading "+remaining+" older report"+(remaining===1?"":"s"):"")+(missing>0?" · "+missing+" missing epoch"+(missing===1?"":"s"):"")+(m?.historyListingPartial?" · report inventory may be incomplete":"")+(Date.now()<historyRetryAt&&remaining?" · retrying unavailable reports shortly":""):"Waiting for saved training metrics.";
+}
+async function advanceChartHistory(){
+ if(historyBusy||document.hidden||Date.now()<historyRetryAt)return;
+ const m=models.get(selected);seedHistory(m);
+ const pending=missingHistory(m).slice(0,4);
+ if(!m||!pending.length)return;
+ historyBusy=true;let failed=false;
+ try{
+  const q=await fetch("/api/history",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({version:m.version,ends:pending.map(r=>r.end)})});
+  const j=await q.json();if(!q.ok||j.status!=="success"||j.version!==m.version)throw Error("History unavailable");
+  for(const result of j.batches||[]){
+   if(pending.some(r=>r.end===result.end&&r.key===result.key)&&Array.isArray(result.rows)&&result.rows.length)chartHistoryCache.set(result.key,result.rows);
+  }
+  failed=pending.some(r=>!chartHistoryCache.has(r.key));
+ }catch{failed=true}finally{
+  historyBusy=false;if(failed)historyRetryAt=Date.now()+30000;
+  renderHistoryCharts();
+  if(!failed&&!document.hidden)setTimeout(advanceChartHistory,100);
+ }
+}
 
 // Checkpoint comparison is independent of the active model, checkpoint, and live telemetry.
 let comparisonState={a:null,b:null,epochA:"latest",epochB:"latest"};
@@ -125,7 +175,7 @@ function render(){const versions=[...models.keys()].sort(sortVersions);$("versio
  $("epochSelect").disabled=!rows.length;$("epochSelect").innerHTML=rows.length?rows.map(p=>'<option value="'+p.epoch+'" '+(p.epoch===epoch?"selected":"")+' >Epoch '+p.epoch+(p.epoch===b?.epoch?" · best loss":"")+'</option>').reverse().join(""):'<option>No saved metrics</option>';
  const mm=metricsFor(m,r),passed=mm.filter(x=>x.pass).length,measured=mm.filter(x=>num(x.value)).length;$("metrics").innerHTML=mm.map(x=>'<article class="metric '+(x.pass?"pass":"")+'"><p class="label">'+esc(x.label)+'</p><strong>'+esc(x.display)+'</strong><p class="hint">Target '+esc(x.target)+'</p></article>').join("");
  $("gateBadge").className="tag "+(passed===5?"good":measured?"warn":"");$("gateBadge").textContent=measured?passed+"/5 targets passed":"Not evaluated";$("gate").innerHTML=mm.map(x=>'<div class="gate-row"><span>'+esc(x.label)+'</span><strong>'+esc(x.display)+' / '+esc(x.target)+'</strong><div class="bar"><b class="'+(x.pass?"ok":"")+'" style="width:'+Math.round(Math.max(0,Math.min(1,x.progress))*100)+'%"></b></div></div>').join("");
- chart("lossChart",rows,[{key:"loss",color:"#42dbbc",label:"Validation loss"},{key:"train_loss",color:"#79a7ff",label:"Training loss"}],{target:2});chart("accuracyChart",rows,[{key:"accuracy",color:"#42dbbc",label:"Validation accuracy"}],{target:.6,percentage:true});
+ renderHistoryCharts();advanceChartHistory();
  const cfg=m.run||m.report?.training||{};const c=counts(m,r);$("details").innerHTML=[detail("Saved metric epochs",int(rows.length)),detail("Weight files in Drive",(m.inventoryPartial?"At least ":"")+int(m.weights)),detail("Best validation epoch",b?"E"+b.epoch:"—"),detail("Training loss",fmt(r?.train_loss)),detail("Validation tokens",int(r?.targets)),detail("Training tokens",int(r?.train_targets)),detail("Epoch duration",num(r?.seconds)?fmt(r.seconds,1)+" s":"—"),detail("Factual answers",pair(r?.factual)),detail("Original / reverse",pair(c.original)+" · "+pair(c.reverse)),detail("Training algorithm",cfg.algorithm||"—"),detail("Learning rate",cfg.lr??"—"),detail("Batch size",cfg.batch??"—"),detail("Parent",cfg.parent_version?"v"+cfg.parent_version+" E"+cfg.parent_epoch:m.report?.parent?.version?"v"+m.report.parent.version+" E"+m.report.parent.epoch:"—"),detail("Report updated",m.reportModified?new Date(m.reportModified).toLocaleString():"—")].join("");
  $("runNote").textContent=[m.report?.possible_overfitting?"Overfitting flagged.":null,m.report?.summary,m.report?.reason,m.report?.validation_trend].filter(Boolean).join(" ")||"No saved review yet. Metrics appear once the trainer writes JSON to Google Drive.";if(m.inventoryPartial)$("runNote").textContent+=" Folder listing is bounded; observed checkpoint counts may be incomplete. The evaluation report is shown independently.";
  renderComparison();
