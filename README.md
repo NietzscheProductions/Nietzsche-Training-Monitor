@@ -44,3 +44,5 @@ The original saved-report refresh is separate. Actual delivery latency depends o
 ## Native Nietzsche OS interface
 
 The owner-private deployment also offers a data-only `/native-bridge` document. The bridge accepts only the fixed read-only snapshot, history and heartbeat requests from the exact Nietzsche OS origin and parent window; responses target that same origin. The OS renders the actual dashboard components in its own DOM, and uses the hidden connection only for authenticated JSON. The private Site's owner authorization remains required for all bridge and API requests. No public live metrics, proxy credentials, or arbitrary Drive requests are provided.
+
+The native OS also supports an explicit first-party data connection window for browsers restricting third-party authentication. The window accepts pairing only from its original opener at the exact OS origin; after transferring a dedicated MessagePort, it disconnects its opener. All reads still run under the private Site's visitor authentication, with no training records shown in the connection window. The OS retries transient transport failures and never opens a separate window automatically.
