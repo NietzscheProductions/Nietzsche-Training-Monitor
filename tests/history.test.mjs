@@ -14,7 +14,7 @@ const binding={getContext:async()=>({status:"success",connectors:[{connectorId:"
  if(action==="search")return success({results:[]});
  if(args.url.endsWith("reports_fixture"))return success({content:JSON.stringify({files:reports})});
  const f=reports.find(r=>args.url.endsWith("/"+r.id+"/view"));assert.ok(f);
- return success({b64_string:Buffer.from(JSON.stringify({version:"0.10",end:f.end,rows:rowsFor(f.end)})).toString("base64")});
+ return success({b64_string:Buffer.from(JSON.stringify({version:"0.10",end:f.end,rows:rowsFor(f.end),tests:{[f.end]:{counts:{both_correct:9},good_written:5,items:[{question:"private question"}]}}})).toString("base64")});
 }};
 const request=(path,body)=>worker.fetch(new Request(base+path,{method:"POST",headers:{origin:base,"Content-Type":"application/json"},body:JSON.stringify(body)}),env,{props:{CONNECTORS:binding}});
 test("historical report manifest includes all 21 blocks; history endpoint returns actual projected rows in bounded batches",async()=>{
@@ -23,7 +23,7 @@ test("historical report manifest includes all 21 blocks; history endpoint return
  const map=new Map();for(let i=0;i<21;i+=4){
   const ends=reports.slice(i,i+4).map(r=>r.end);
   const r=await request("/api/history",{version:"0.10",ends});assert.equal(r.status,200);
-  const h=await r.json();for(const b of h.batches){assert.equal(b.key,m.historyReports.find(x=>x.end===b.end).key);for(const row of b.rows){assert.equal(row.secret,undefined);map.set(row.epoch,row)}}
+  const h=await r.json();for(const b of h.batches){assert.equal(b.key,m.historyReports.find(x=>x.end===b.end).key);assert.deepEqual(b.tests[b.end],{counts:{both_correct:9},good_written:5});for(const row of b.rows){assert.equal(row.secret,undefined);map.set(row.epoch,row)}}
  }
  assert.equal(map.size,210);assert.equal(map.has(0),false);assert.ok(Array.from({length:210},(_,i)=>map.has(i+1)).every(Boolean));
  const bad=await request("/api/history",{version:"0.10",ends:[1,2,3,4,5]});assert.equal(bad.status,400);

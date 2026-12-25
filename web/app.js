@@ -54,7 +54,7 @@ function chart(target,rows,series,options={}){const el=$(target),points=rows.fil
 
 
 // Historical reports are loaded in small batches and retained in this browser tab.
-const chartHistoryCache=new Map();let historyBusy=false,historyRetryAt=0;
+const chartHistoryCache=new Map(),historyTestsCache=new Map();let historyBusy=false,historyRetryAt=0;
 function allChartRows(m,cache=chartHistoryCache){
  const map=new Map();
  for(const r of [...(m?.historyReports||[])].reverse()){
@@ -70,7 +70,7 @@ function seedHistory(m){
  const latest=m?.historyReports?.find(r=>r.end===m.report?.end);
  if(latest&&!chartHistoryCache.has(latest.key)){
   const rows=(m.rows||[]).filter(r=>r.epoch<=latest.end);
-  if(rows.some(r=>r.epoch===latest.end))chartHistoryCache.set(latest.key,rows);
+  if(rows.some(r=>r.epoch===latest.end)){chartHistoryCache.set(latest.key,rows);historyTestsCache.set(latest.key,m.tests||{});}
  }
 }
 function renderHistoryCharts(){
@@ -83,7 +83,9 @@ function renderHistoryCharts(){
 }
 async function advanceChartHistory(){
  if(historyBusy||document.hidden||Date.now()<historyRetryAt)return;
- const m=models.get(selected);seedHistory(m);
+ const wanted=[...new Set([selected,comparisonState.a,comparisonState.b])].map(v=>models.get(v)).filter(Boolean);
+ for(const m of wanted)seedHistory(m);
+ const m=wanted.find(n=>missingHistory(n).length);
  const pending=missingHistory(m).slice(0,4);
  if(!m||!pending.length)return;
  historyBusy=true;let failed=false;
@@ -91,18 +93,26 @@ async function advanceChartHistory(){
   const q=await fetch("/api/history",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({version:m.version,ends:pending.map(r=>r.end)})});
   const j=await q.json();if(!q.ok||j.status!=="success"||j.version!==m.version)throw Error("History unavailable");
   for(const result of j.batches||[]){
-   if(pending.some(r=>r.end===result.end&&r.key===result.key)&&Array.isArray(result.rows)&&result.rows.length)chartHistoryCache.set(result.key,result.rows);
+   if(pending.some(r=>r.end===result.end&&r.key===result.key)&&Array.isArray(result.rows)&&result.rows.length){chartHistoryCache.set(result.key,result.rows);historyTestsCache.set(result.key,result.tests||{});}
   }
   failed=pending.some(r=>!chartHistoryCache.has(r.key));
  }catch{failed=true}finally{
   historyBusy=false;if(failed)historyRetryAt=Date.now()+30000;
-  renderHistoryCharts();
+  renderHistoryCharts();renderComparison();
   if(!failed&&!document.hidden)setTimeout(advanceChartHistory,100);
  }
 }
 
 // Checkpoint comparison is independent of the active model, checkpoint, and live telemetry.
 let comparisonState={a:null,b:null,epochA:"latest",epochB:"latest"};
+function comparisonModel(m){
+ if(!m)return null;
+ seedHistory(m);
+ const tests={};
+ for(const r of [...(m.historyReports||[])].reverse())Object.assign(tests,historyTestsCache.get(r.key)||{});
+ Object.assign(tests,m.tests||{});
+ return {...m,rows:allChartRows(m),tests};
+}
 function comparisonDefaults(all,active){
  const available=[...all.keys()].sort(sortVersions).filter(v=>all.get(v)?.rows?.some(r=>num(r.epoch)));
  const b=available.includes(active)?active:available.at(-1)??null;
@@ -145,24 +155,25 @@ function renderComparison(){
  if(!versions.includes(comparisonState.b)){comparisonState.b=defaults.b;comparisonState.epochB=defaults.epochB;}
  const option=(value,label,current)=>'<option value="'+esc(value)+'"'+(String(value)===String(current)?' selected':'')+'>'+esc(label)+'</option>';
  for(const side of ["A","B"]){
-  const vk=side.toLowerCase(),ek="epoch"+side,v=comparisonState[vk],m=models.get(v);
+  const vk=side.toLowerCase(),ek="epoch"+side,v=comparisonState[vk],m=comparisonModel(models.get(v));
   const vSelect=$("compareVersion"+side),eSelect=$("compareEpoch"+side);
   vSelect.disabled=false;vSelect.innerHTML=versions.map(n=>option(n,"Nietzsche "+n,v)).join("");
   const latest=comparisonRow(m,"latest"),bestRow=comparisonRow(m,"best");
-  if(!comparisonRow(m,comparisonState[ek]))comparisonState[ek]="latest";
-  eSelect.disabled=false;eSelect.innerHTML=option("latest","Latest saved · E"+latest.epoch,comparisonState[ek])+(bestRow?option("best","Best validation loss · E"+bestRow.epoch,comparisonState[ek]):"")+[...m.rows].filter(r=>num(r.epoch)).sort((a,b)=>b.epoch-a.epoch).map(r=>option(r.epoch,"Epoch "+r.epoch,comparisonState[ek])).join("");
+  const unavailable=!comparisonRow(m,comparisonState[ek])&&comparisonState[ek]!=="latest"&&comparisonState[ek]!=="best";
+  eSelect.disabled=false;eSelect.innerHTML=option("latest","Latest saved · E"+latest.epoch,comparisonState[ek])+(bestRow?option("best",(missingHistory(models.get(v)).length?"Best loaded loss · E":"Best validation loss · E")+bestRow.epoch,comparisonState[ek]):"")+(unavailable?option(comparisonState[ek],"Epoch "+comparisonState[ek]+" · unavailable",comparisonState[ek]):"")+[...m.rows].filter(r=>num(r.epoch)).sort((a,b)=>b.epoch-a.epoch).map(r=>option(r.epoch,"Epoch "+r.epoch,comparisonState[ek])).join("");
  }
- const a=models.get(comparisonState.a),b=models.get(comparisonState.b),ra=comparisonRow(a,comparisonState.epochA),rb=comparisonRow(b,comparisonState.epochB);
+ const a=comparisonModel(models.get(comparisonState.a)),b=comparisonModel(models.get(comparisonState.b)),ra=comparisonRow(a,comparisonState.epochA),rb=comparisonRow(b,comparisonState.epochB);
  $("swapComparison").disabled=false;$("resetComparison").disabled=false;
  $("compareHeaderA").textContent="Nietzsche "+a.version+" · E"+(ra?.epoch??"—");
  $("compareHeaderB").textContent="Nietzsche "+b.version+" · E"+(rb?.epoch??"—");
  $("compareSummary").textContent=ra&&rb?"Nietzsche "+a.version+" E"+ra.epoch+" vs Nietzsche "+b.version+" E"+rb.epoch+(a.version===b.version&&ra.epoch===rb.epoch?" · same checkpoint":""):"Choose two saved checkpoints.";
+ const remaining=[...new Set([comparisonState.a,comparisonState.b])].reduce((n,v)=>n+missingHistory(models.get(v)).length,0);if(remaining)$("compareSummary").textContent+=" · Loading older checkpoints ("+remaining+" reports remaining).";
  $("comparisonMetrics").innerHTML=comparisonMeasurements(a,ra,b,rb).map(r=>'<tr><th scope="row">'+esc(r.label)+(r.direction==="context"?"":'<small class="metricDirection">'+esc(r.direction==="higher"?"Higher is better":"Lower is better")+'</small>')+'</th><td>'+esc(r.a)+'</td><td>'+esc(r.b)+'</td><td class="comparisonDelta">'+esc(r.delta)+'</td></tr>').join("");
  $("compareCaution").textContent=(a.version===b.version?"Within-version changes are descriptive; confirm the validation dataset and scoring remained unchanged.":"Cross-version changes are descriptive, not a controlled benchmark. Validation datasets and scoring may differ; an identical held-out test is needed for a fair ranking.")+(num(ra?.targets)&&num(rb?.targets)&&ra.targets!==rb.targets?" These checkpoints report different validation-token counts.":"")+" A dash means the measurement is not available.";
 }
 function bindComparison(){
  for(const side of ["A","B"]){
-  $("compareVersion"+side).onchange=e=>{comparisonState[side.toLowerCase()]=e.target.value;comparisonState["epoch"+side]="latest";renderComparison()};
+  $("compareVersion"+side).onchange=e=>{comparisonState[side.toLowerCase()]=e.target.value;comparisonState["epoch"+side]="latest";renderComparison();advanceChartHistory()};
   $("compareEpoch"+side).onchange=e=>{comparisonState["epoch"+side]=e.target.value;renderComparison()};
  }
  $("swapComparison").onclick=()=>{const {a,b,epochA,epochB}=comparisonState;comparisonState={a:b,b:a,epochA:epochB,epochB:epochA};renderComparison()};
@@ -175,10 +186,10 @@ function render(){const versions=[...models.keys()].sort(sortVersions);$("versio
  $("epochSelect").disabled=!rows.length;$("epochSelect").innerHTML=rows.length?rows.map(p=>'<option value="'+p.epoch+'" '+(p.epoch===epoch?"selected":"")+' >Epoch '+p.epoch+(p.epoch===b?.epoch?" · best loss":"")+'</option>').reverse().join(""):'<option>No saved metrics</option>';
  const mm=metricsFor(m,r),passed=mm.filter(x=>x.pass).length,measured=mm.filter(x=>num(x.value)).length;$("metrics").innerHTML=mm.map(x=>'<article class="metric '+(x.pass?"pass":"")+'"><p class="label">'+esc(x.label)+'</p><strong>'+esc(x.display)+'</strong><p class="hint">Target '+esc(x.target)+'</p></article>').join("");
  $("gateBadge").className="tag "+(passed===5?"good":measured?"warn":"");$("gateBadge").textContent=measured?passed+"/5 targets passed":"Not evaluated";$("gate").innerHTML=mm.map(x=>'<div class="gate-row"><span>'+esc(x.label)+'</span><strong>'+esc(x.display)+' / '+esc(x.target)+'</strong><div class="bar"><b class="'+(x.pass?"ok":"")+'" style="width:'+Math.round(Math.max(0,Math.min(1,x.progress))*100)+'%"></b></div></div>').join("");
- renderHistoryCharts();advanceChartHistory();
+ renderHistoryCharts();
  const cfg=m.run||m.report?.training||{};const c=counts(m,r);$("details").innerHTML=[detail("Saved metric epochs",int(rows.length)),detail("Weight files in Drive",(m.inventoryPartial?"At least ":"")+int(m.weights)),detail("Best validation epoch",b?"E"+b.epoch:"—"),detail("Training loss",fmt(r?.train_loss)),detail("Validation tokens",int(r?.targets)),detail("Training tokens",int(r?.train_targets)),detail("Epoch duration",num(r?.seconds)?fmt(r.seconds,1)+" s":"—"),detail("Factual answers",pair(r?.factual)),detail("Original / reverse",pair(c.original)+" · "+pair(c.reverse)),detail("Training algorithm",cfg.algorithm||"—"),detail("Learning rate",cfg.lr??"—"),detail("Batch size",cfg.batch??"—"),detail("Parent",cfg.parent_version?"v"+cfg.parent_version+" E"+cfg.parent_epoch:m.report?.parent?.version?"v"+m.report.parent.version+" E"+m.report.parent.epoch:"—"),detail("Report updated",m.reportModified?new Date(m.reportModified).toLocaleString():"—")].join("");
  $("runNote").textContent=[m.report?.possible_overfitting?"Overfitting flagged.":null,m.report?.summary,m.report?.reason,m.report?.validation_trend].filter(Boolean).join(" ")||"No saved review yet. Metrics appear once the trainer writes JSON to Google Drive.";if(m.inventoryPartial)$("runNote").textContent+=" Folder listing is bounded; observed checkpoint counts may be incomplete. The evaluation report is shown independently.";
- renderComparison();
+ renderComparison();advanceChartHistory();
  $("compareBody").innerHTML=versions.map(v=>{const n=models.get(v),p=best(n),c=counts(n,p);return '<tr data-model="'+esc(v)+'" tabindex="0" class="'+(v===selected?"selected":"")+'"><td>Nietzsche '+esc(v)+'</td><td>'+esc(p?.epoch??"—")+'</td><td>'+fmt(p?.loss)+'</td><td>'+pct(p?.accuracy)+'</td><td>'+fmt(p?.perplexity,2)+'</td><td>'+pair(c.paired)+'</td><td>'+pair(c.written)+'</td><td>'+esc(status(n))+'</td></tr>'}).join("")||'<tr><td colspan="8">Waiting for Drive connection.</td></tr>';for(const a of $("compareBody").querySelectorAll("tr[data-model]")){a.onclick=()=>selectVersion(a.dataset.model);a.onkeydown=e=>{if(e.key==="Enter")selectVersion(a.dataset.model)}}
  $("epochBody").innerHTML=[...rows].reverse().map(p=>{const c=counts(m,p);return '<tr data-epoch="'+p.epoch+'" tabindex="0" class="'+(p.epoch===epoch?"selected":"")+'"><td>E'+p.epoch+(p.epoch===b?.epoch?" · best":"")+'</td><td>'+fmt(p.train_loss)+'</td><td>'+fmt(p.loss)+'</td><td>'+pct(p.accuracy)+'</td><td>'+fmt(p.perplexity,2)+'</td><td>'+pair(c.paired)+'</td><td>'+pair(c.written)+'</td><td>'+ (num(p.seconds)?fmt(p.seconds,1)+" s":"—")+'</td></tr>'}).join("")||'<tr><td colspan="8">No saved epoch metrics available.</td></tr>';for(const a of $("epochBody").querySelectorAll("tr[data-epoch]")){a.onclick=()=>selectEpoch(a.dataset.epoch);a.onkeydown=e=>{if(e.key==="Enter")selectEpoch(a.dataset.epoch)}}
  const t=testFor(m,epoch);$("testLabel").textContent=t?"Epoch "+epoch:"No test recorded";$("tests").innerHTML=Array.isArray(t?.items)?t.items.map(i=>'<div class="answer"><strong>'+esc(i.question||"Question")+'</strong><p>Expected: '+esc(i.key||"—")+' · response: '+esc(i.generated||"—")+'</p><span class="badge">Original margin '+fmt(i.original_margin)+' · Reverse margin '+fmt(i.reverse_margin)+' · Written: <b class="'+(i.good_written===true?"yes":i.good_written===false?"no":"")+'">'+(i.good_written===true?"Pass":i.good_written===false?"Fail":"Not scored")+'</b></span></div>').join(""):'<div class="empty">No detailed question evaluation saved for this checkpoint.</div>';

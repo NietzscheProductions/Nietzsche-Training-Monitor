@@ -68,7 +68,15 @@ async function snapshot(binding, env, priorRevision="",historyRequest=null){
     const j=await jsonFile(f);
     if(String(j.version)!==version||j.end!==end||!Array.isArray(j.rows))continue;
     const rows=j.rows.filter(r=>Number.isSafeInteger(r.epoch)&&r.epoch>=0&&r.epoch<=end).slice(-5000).map(r=>projectRow(r,version));
-    batches.push({end,key:historyKey(f),rows});
+    const tests={};
+    for(const r of rows){
+     const t=j.tests?.[String(r.epoch)];if(!t||typeof t!=="object")continue;
+     const c={};
+     for(const k of ["both_correct","original","reverse"])if(Number.isInteger(t.counts?.[k])&&t.counts[k]>=0&&t.counts[k]<=16)c[k]=t.counts[k];
+     const written=Number.isInteger(t.good_written)&&t.good_written>=0&&t.good_written<=16?t.good_written:Array.isArray(t.items)&&t.items.length===16&&t.items.every(i=>typeof i.good_written==="boolean")?t.items.filter(i=>i.good_written).length:undefined;
+     tests[String(r.epoch)]={counts:c,...(written===undefined?{}:{good_written:written})};
+    }
+    batches.push({end,key:historyKey(f),rows,tests});
    }catch(e){if(e.status==="reauthentication_required")throw e;}
   }
   return {status:"success",version,batches};
