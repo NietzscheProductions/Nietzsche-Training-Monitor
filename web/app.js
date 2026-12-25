@@ -47,14 +47,14 @@ async function refresh(force=false){if(inflight)return;inflight=true;$("refresh"
  }catch(e){$("connection").className="state error";$("connection").innerHTML="<i></i> Sync unavailable";$("notice").className="notice warning";$("notice").textContent="Unable to refresh Google Drive. "+(lastSync?"Previously loaded results are stale. ":"")+e.message;if(e.connect){const a=document.createElement("a");a.href="/signin-with-chatgpt?return_to=/";a.target="_top";a.textContent=" Connect Google Drive";$("notice").append(a)}render()}finally{inflight=false;$("refresh").disabled=false}}
 function selectVersion(v){if(!models.has(v))return;selected=v;versionPinned=true;epoch=null;followLatest=true;render()}
 function selectEpoch(e){const value=Number(e);if(!models.get(selected)?.rows?.some(r=>r.epoch===value))return;epoch=value;followLatest=false;versionPinned=true;render()}
-function chart(target,rows,series,options={}){const el=$(target),points=rows.filter(r=>series.some(s=>num(r[s.key])));if(!points.length){el.innerHTML='<div class="empty">No saved metrics for this version yet.</div>';return}const vals=points.flatMap(r=>series.filter(s=>num(r[s.key])).map(s=>r[s.key]));if(num(options.target))vals.push(options.target);let min=Math.min(...vals),max=Math.max(...vals);if(min===max){min-=.1;max+=.1}const pad=(max-min)*.12;min=Math.max(0,min-pad);max+=pad;const left=53,right=574,top=19,bottom=216,e0=0,e1=Math.max(1,options.latestEpoch||0,points.at(-1).epoch);const X=e=>e1===e0?(left+right)/2:left+(e-e0)/(e1-e0)*(right-left),Y=v=>bottom-(v-min)/(max-min)*(bottom-top);let svg='<svg viewBox="0 0 610 260" role="img" aria-label="'+esc(target)+'">';for(let i=0;i<5;i++){let v=min+(max-min)*i/4,y=Y(v);svg+='<line x1="'+left+'" x2="'+right+'" y1="'+y+'" y2="'+y+'" stroke="#28364b" stroke-dasharray="3 4"/><text x="43" y="'+(y+4)+'" fill="#92a2b8" font-size="12" text-anchor="end">'+esc(options.percentage?pct(v):fmt(v,2))+'</text>'}const ticks=[...new Set(Array.from({length:7},(_,i)=>Math.round(e1*i/6)))];for(const e of ticks){svg+='<text x="'+X(e)+'" y="237" fill="#92a2b8" font-size="12" text-anchor="middle">'+e+'</text>'}
+function chart(target,rows,series,options={}){const el=$(target),points=rows.filter(r=>series.some(s=>num(r[s.key])));if(!points.length){el.innerHTML='<div class="empty">No saved metrics for this version yet.</div>';return}const vals=points.flatMap(r=>series.filter(s=>num(r[s.key])).map(s=>r[s.key]));if(num(options.target))vals.push(options.target);let min=Math.min(...vals),max=Math.max(...vals);if(min===max){min-=.1;max+=.1}const pad=(max-min)*.12;min=Math.max(0,min-pad);max+=pad;const left=53,right=574,top=19,bottom=216,e0=0,e1=Math.max(1,options.latestEpoch||0,points.at(-1).epoch);const X=e=>e1===e0?(left+right)/2:left+(e-e0)/(e1-e0)*(right-left),Y=v=>bottom-(v-min)/(max-min)*(bottom-top);let svg='<svg viewBox="0 0 610 '+(series.length>2?282:260)+'" role="img" aria-label="'+esc(target)+'">';for(let i=0;i<5;i++){let v=min+(max-min)*i/4,y=Y(v);svg+='<line x1="'+left+'" x2="'+right+'" y1="'+y+'" y2="'+y+'" stroke="#28364b" stroke-dasharray="3 4"/><text x="43" y="'+(y+4)+'" fill="#92a2b8" font-size="12" text-anchor="end">'+esc(options.percentage?pct(v):fmt(v,2))+'</text>'}const ticks=[...new Set(Array.from({length:7},(_,i)=>Math.round(e1*i/6)))];for(const e of ticks){svg+='<text x="'+X(e)+'" y="237" fill="#92a2b8" font-size="12" text-anchor="middle">'+e+'</text>'}
 
  if(num(options.target))svg+='<line x1="'+left+'" x2="'+right+'" y1="'+Y(options.target)+'" y2="'+Y(options.target)+'" stroke="#f0bd6b" stroke-dasharray="6 4"/><text x="'+right+'" y="'+(Y(options.target)-6)+'" fill="#f0bd6b" font-size="11" text-anchor="end">Target</text>';
- for(const [i,s] of series.entries()){const p=points.filter(r=>num(r[s.key]));if(!p.length)continue;let segment=[];const draw=()=>{if(segment.length>1)svg+='<polyline fill="none" stroke="'+s.color+'" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="'+segment.map(r=>X(r.epoch)+","+Y(r[s.key])).join(" ")+'"/>';segment=[]};for(const r of p){if(segment.length&&r.epoch!==segment.at(-1).epoch+1)draw();segment.push(r)}draw();for(const r of p){svg+='<circle cx="'+X(r.epoch)+'" cy="'+Y(r[s.key])+'" r="'+(r.epoch===epoch?5:2.5)+'" fill="'+s.color+'"><title>Epoch '+r.epoch+': '+esc(options.percentage?pct(r[s.key]):fmt(r[s.key]))+'</title></circle>'}svg+='<circle cx="'+(left+i*150)+'" cy="254" r="4" fill="'+s.color+'"/><text x="'+(left+10+i*150)+'" y="258" fill="#a5b6cb" font-size="11">'+esc(s.label)+'</text>'}svg+='</svg>';el.innerHTML=svg}
+ for(const [i,s] of series.entries()){const p=points.filter(r=>num(r[s.key]));if(!p.length)continue;let segment=[];const draw=()=>{if(segment.length>1)svg+='<polyline fill="none" stroke="'+s.color+'" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="'+segment.map(r=>X(r.epoch)+","+Y(r[s.key])).join(" ")+'"/>';segment=[]};for(const r of p){if(segment.length&&r.epoch!==segment.at(-1).epoch+1)draw();segment.push(r)}draw();for(const r of p){svg+='<circle cx="'+X(r.epoch)+'" cy="'+Y(r[s.key])+'" r="'+(r.epoch===epoch?5:2.5)+'" fill="'+s.color+'"><title>Epoch '+r.epoch+': '+esc(options.percentage?pct(r[s.key]):fmt(r[s.key]))+'</title></circle>'}svg+='<circle cx="'+(left+(i%2)*250)+'" cy="'+(254+Math.floor(i/2)*18)+'" r="4" fill="'+s.color+'"/><text x="'+(left+10+(i%2)*250)+'" y="'+(258+Math.floor(i/2)*18)+'" fill="#a5b6cb" font-size="11">'+esc(s.label)+'</text>'}svg+='</svg>';el.innerHTML=svg}
 
 
 // Historical reports are loaded in small batches and retained in this browser tab.
-const chartHistoryCache=new Map(),historyTestsCache=new Map();let historyBusy=false,historyRetryAt=0;
+const chartHistoryCache=new Map(),historyTestsCache=new Map(),historyMetaCache=new Map();let fullTimeline=true;let historyBusy=false,historyRetryAt=0;
 function allChartRows(m,cache=chartHistoryCache){
  const map=new Map();
  for(const r of [...(m?.historyReports||[])].reverse()){
@@ -70,20 +70,50 @@ function seedHistory(m){
  const latest=m?.historyReports?.find(r=>r.end===m.report?.end);
  if(latest&&!chartHistoryCache.has(latest.key)){
   const rows=(m.rows||[]).filter(r=>r.epoch<=latest.end);
-  if(rows.some(r=>r.epoch===latest.end)){chartHistoryCache.set(latest.key,rows);historyTestsCache.set(latest.key,m.tests||{});}
+  if(rows.some(r=>r.epoch===latest.end)){chartHistoryCache.set(latest.key,rows);historyTestsCache.set(latest.key,m.tests||{});historyMetaCache.set(latest.key,m.report||{});}
  }
 }
+function timelineModels(){
+ const m=models.get(selected);
+ const a=models.get("0.10"),b=models.get("0.11");
+ // The experimental 0.11 folder used restarting epoch numbering. Only merge
+ // chronology when saved 0.11 records have global epoch numbers beyond E260.
+ const continuation=!!a?.rows?.length&&b?.rows?.some(r=>r.epoch>260);
+ return {models:continuation&&fullTimeline&&["0.10","0.11"].includes(selected)?[a,b]:m?[m]:[],showControl:continuation&&["0.10","0.11"].includes(selected)};
+}
+function timelineRows(items){
+ const combined=new Map();
+ for(const m of items)for(const r of allChartRows(m)){
+  if(m.version==="0.11"&&r.epoch<=260)continue; // pre-upgrade experimental epochs are not part of the global chronology
+  const row=combined.get(r.epoch)||{epoch:r.epoch};
+  for(const k of ["loss","train_loss","accuracy"])if(num(r[k]))row[k+"_"+m.version]=r[k];
+  combined.set(r.epoch,row);
+ }
+ return [...combined.values()].sort((a,b)=>a.epoch-b.epoch);
+}
 function renderHistoryCharts(){
- const m=models.get(selected);seedHistory(m);
- const rows=allChartRows(m),last=rows.at(-1)?.epoch??0,remaining=missingHistory(m).length;
- chart("lossChart",rows,[{key:"loss",color:"#42dbbc",label:"Validation loss"},{key:"train_loss",color:"#79a7ff",label:"Training loss"}],{target:2,latestEpoch:last});
- chart("accuracyChart",rows,[{key:"accuracy",color:"#42dbbc",label:"Validation accuracy"}],{target:.6,percentage:true,latestEpoch:last});
+ const {models:scope,showControl}=timelineModels();
+ $("timelineControl").hidden=!showControl;$("fullTimeline").checked=fullTimeline;
+ for(const m of scope)seedHistory(m);
+ const multi=scope.length>1,m=scope[0];
+ const single=allChartRows(m),rows=multi?timelineRows(scope):single,last=rows.at(-1)?.epoch??0,remaining=scope.reduce((n,v)=>n+missingHistory(v).length,0);
+ const colors=[["#42dbbc","#79a7ff"],["#f0bd6b","#c99aff"]];
+ const loss=multi?scope.flatMap((v,i)=>[{key:"loss_"+v.version,color:colors[i][0],label:"v"+v.version+" validation"},{key:"train_loss_"+v.version,color:colors[i][1],label:"v"+v.version+" training"}]):[{key:"loss",color:"#42dbbc",label:"Validation loss"},{key:"train_loss",color:"#79a7ff",label:"Training loss"}];
+ const accuracy=multi?scope.map((v,i)=>({key:"accuracy_"+v.version,color:colors[i][0],label:"Nietzsche "+v.version})): [{key:"accuracy",color:"#42dbbc",label:"Validation accuracy"}];
+ chart("lossChart",rows,loss,{target:2,latestEpoch:last});chart("accuracyChart",rows,accuracy,{target:.6,percentage:true,latestEpoch:last});
  const first=rows[0]?.epoch,missing=rows.length?last-first+1-rows.length:0;
- $("chartHistoryInfo").textContent=rows.length?"Epoch 0–"+last+" · "+rows.length+" saved epochs"+(first>0?" · no epoch 0 measurement": "")+(remaining?" · loading "+remaining+" older report"+(remaining===1?"":"s"):"")+(missing>0?" · "+missing+" missing epoch"+(missing===1?"":"s"):"")+(m?.historyListingPartial?" · report inventory may be incomplete":"")+(Date.now()<historyRetryAt&&remaining?" · retrying unavailable reports shortly":""):"Waiting for saved training metrics.";
+ let note=multi?" · separate series by version":" · selected version only";
+ if(multi){
+  const b=scope[1],meta=[...(b.historyReports||[])].sort((x,y)=>x.end-y.end).map(r=>historyMetaCache.get(r.key)).filter(Boolean);
+  const start=meta.find(r=>r.parent?.version==="0.10"&&num(r.parent.epoch)&&num(r.start));
+  if(start)note+=" · v0.11 starts E"+start.start+" from v0.10 E"+start.parent.epoch+" (not the latest epoch)";
+  const expansion=meta.find(r=>num(r.expansionFirstEpoch))?.expansionFirstEpoch;if(num(expansion))note+=" · reasoning/conversation material added E"+expansion;
+ }
+ $("chartHistoryInfo").textContent=rows.length?"Epoch 0–"+last+" · "+rows.length+" recorded epochs"+(first>0?(first===1?" · no epoch 0 measurement":" · first loaded record E"+first):"")+note+(remaining?" · loading "+remaining+" older reports":"")+(missing>0?" · "+missing+" missing epochs within loaded range":"")+(scope.some(v=>v.historyListingPartial)?" · report inventory may be incomplete":"")+(Date.now()<historyRetryAt&&remaining?" · retrying unavailable reports shortly":""):"Waiting for saved training metrics.";
 }
 async function advanceChartHistory(){
  if(historyBusy||document.hidden||Date.now()<historyRetryAt)return;
- const wanted=[...new Set([selected,comparisonState.a,comparisonState.b])].map(v=>models.get(v)).filter(Boolean);
+ const wanted=[...new Set([...timelineModels().models.map(m=>m.version),selected,comparisonState.a,comparisonState.b])].map(v=>models.get(v)).filter(Boolean);
  for(const m of wanted)seedHistory(m);
  const m=wanted.find(n=>missingHistory(n).length);
  const pending=missingHistory(m).slice(0,4);
@@ -93,7 +123,7 @@ async function advanceChartHistory(){
   const q=await fetch("/api/history",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({version:m.version,ends:pending.map(r=>r.end)})});
   const j=await q.json();if(!q.ok||j.status!=="success"||j.version!==m.version)throw Error("History unavailable");
   for(const result of j.batches||[]){
-   if(pending.some(r=>r.end===result.end&&r.key===result.key)&&Array.isArray(result.rows)&&result.rows.length){chartHistoryCache.set(result.key,result.rows);historyTestsCache.set(result.key,result.tests||{});}
+   if(pending.some(r=>r.end===result.end&&r.key===result.key)&&Array.isArray(result.rows)&&result.rows.length){chartHistoryCache.set(result.key,result.rows);historyTestsCache.set(result.key,result.tests||{});historyMetaCache.set(result.key,result.meta||{});}
   }
   failed=pending.some(r=>!chartHistoryCache.has(r.key));
  }catch{failed=true}finally{
@@ -195,7 +225,7 @@ function render(){const versions=[...models.keys()].sort(sortVersions);$("versio
  const t=testFor(m,epoch);$("testLabel").textContent=t?"Epoch "+epoch:"No test recorded";$("tests").innerHTML=Array.isArray(t?.items)?t.items.map(i=>'<div class="answer"><strong>'+esc(i.question||"Question")+'</strong><p>Expected: '+esc(i.key||"—")+' · response: '+esc(i.generated||"—")+'</p><span class="badge">Original margin '+fmt(i.original_margin)+' · Reverse margin '+fmt(i.reverse_margin)+' · Written: <b class="'+(i.good_written===true?"yes":i.good_written===false?"no":"")+'">'+(i.good_written===true?"Pass":i.good_written===false?"Fail":"Not scored")+'</b></span></div>').join(""):'<div class="empty">No detailed question evaluation saved for this checkpoint.</div>';
  $("sourceLinks").innerHTML=[m.reportUrl?['Evaluation report',m.reportUrl]:null,m.url?['Checkpoint folder',m.url]:null,reportFolder?['All evaluation reports',reportFolder]:null].filter(Boolean).map(([label,url])=>safeUrl(url)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(url)+'">'+esc(label)+'</a>':"").join(" · ");
 }
-$("refresh").onclick=()=>{refresh(true);pollLive()};$("epochSelect").onchange=e=>selectEpoch(e.target.value);$("followLatest").onchange=e=>{followLatest=e.target.checked;if(!followLatest)versionPinned=true;render()};$("followModel").onclick=()=>{versionPinned=false;followLatest=true;epoch=null;selectDefaultModel();render()};bindComparison();render();refresh();setInterval(()=>{if(!document.hidden)refresh()},REFRESH_MS);document.addEventListener("visibilitychange",()=>{if(!document.hidden&&(!lastSync||Date.now()-lastSync>=REFRESH_MS))refresh()});
+$("refresh").onclick=()=>{refresh(true);pollLive()};$("epochSelect").onchange=e=>selectEpoch(e.target.value);$("followLatest").onchange=e=>{followLatest=e.target.checked;if(!followLatest)versionPinned=true;render()};$("followModel").onclick=()=>{versionPinned=false;followLatest=true;epoch=null;selectDefaultModel();render()};$("fullTimeline").onchange=e=>{fullTimeline=e.target.checked;renderHistoryCharts();advanceChartHistory()};bindComparison();render();refresh();setInterval(()=>{if(!document.hidden)refresh()},REFRESH_MS);document.addEventListener("visibilitychange",()=>{if(!document.hidden&&(!lastSync||Date.now()-lastSync>=REFRESH_MS))refresh()});
 
 let liveRecord=null, liveBusy=false, liveError=null;
  let stepObservation=null,observedStepRate=null;
@@ -217,7 +247,7 @@ function classifyLive(x,connectionError,now=Date.now(),reservation=null){
  // Keep a confirmed critical stop visible even if the next poll fails.
  if(x?.status==="stopped"||x?.severity==="critical")return {severity:"critical",message:x.error_message||"Training stopped before completing. Check the trainer's error and review the existing reservation before restarting.",age,active,fresh};
  const reserved=reservation&&Number.isInteger(reservation.start)&&Number.isInteger(reservation.end)&&reservation.end>=reservation.start&&reservation.start>0;
- const matchingHeartbeat=x&&x.epoch_start===reservation?.start&&x.epoch_end===reservation?.end&&fresh;
+ const matchingHeartbeat=x&&(!reservation?.version||x.version===reservation.version)&&x.epoch_start===reservation?.start&&(x.epoch_end===reservation?.end||(reservation?.version==="0.11"&&num(x.epoch_end)&&x.epoch_end>=reservation.start&&x.epoch_end<=reservation.end))&&fresh;
  const reserveNotice=reserved?"Training block E"+reservation.start+"–E"+reservation.end+" is reserved, but an active process is not independently confirmed. ":"";
  if(connectionError)return {severity:"error",message:reserveNotice+"Live telemetry unavailable: "+connectionError,age,active,fresh};
  if(reserved&&!matchingHeartbeat&&(!x||x.status==="idle"||active))return {severity:"error",message:reserveNotice+"No fresh heartbeat from this block. Live step, loss and resource usage are unavailable; check the existing trainer, not a second run.",age,active,fresh};

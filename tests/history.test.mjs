@@ -41,3 +41,12 @@ test("chart assembles all epochs, starts at zero without inventing a point, and 
  vm.runInContext('chart("lossChart",[{epoch:1,loss:3},{epoch:2,loss:2},{epoch:4,loss:2},{epoch:5,loss:1}], [{key:"loss",color:"#fff",label:"Loss"}])',ctx);
  assert.equal((el.innerHTML.match(/<polyline/g)||[]).length,2);
 });
+test("0.10 and 0.11 chronology has separate series and excludes the old experiment",()=>{
+ const ctx=vm.createContext({num:x=>typeof x==="number"&&Number.isFinite(x)});
+ vm.runInContext(app.slice(app.indexOf("const chartHistoryCache="),app.indexOf("// Checkpoint comparison")),ctx);
+ ctx.items=[{version:"0.10",rows:[{epoch:251,loss:3.1,accuracy:.4},{epoch:260,loss:3.2,accuracy:.39}]},{version:"0.11",rows:[{epoch:1,loss:5,accuracy:.1},{epoch:261,loss:3.15,accuracy:.4},{epoch:262,loss:3.14,accuracy:.41}]}];
+ const rows=JSON.parse(vm.runInContext("JSON.stringify(timelineRows(items))",ctx));
+ assert.deepEqual(rows.map(r=>r.epoch),[251,260,261,262]);
+ assert.equal(rows[1]["loss_0.10"],3.2);assert.equal(rows[1]["loss_0.11"],undefined);
+ assert.equal(rows[2]["loss_0.11"],3.15);assert.equal(rows[2]["loss_0.10"],undefined);
+});

@@ -18,7 +18,7 @@ class AppError extends Error{constructor(status,message){super(message);this.sta
 function projectRow(x,v){const o={version:v};for(const k of ["epoch","loss","accuracy","perplexity","train_loss","targets","train_targets","seconds","factual","both_correct","answer_targets","answer_train_loss"])if(N(x[k]))o[k]=x[k];return o}
 function projectTests(t){const out={};for(const [e,x] of Object.entries(t||{}).slice(0,100)){if(!/^\d+$/.test(e)||!x||typeof x!=="object")continue;let obj={counts:{}};for(const k of ["both_correct","original","reverse","same_answer","blank_same_as_original","blank_prefers_original_key","key_in_generation"])if(N(x.counts?.[k]))obj.counts[k]=x.counts[k];if(N(x.good_written))obj.good_written=x.good_written;if(Array.isArray(x.items))obj.items=x.items.slice(0,32).map(i=>({question:bounded(i.question,350),key:bounded(i.key,100),generated:bounded(i.generated,900),original_margin:N(i.original_margin)?i.original_margin:undefined,reverse_margin:N(i.reverse_margin)?i.reverse_margin:undefined,good_written:typeof i.good_written==="boolean"?i.good_written:undefined}));out[e]=obj}return out}
 function config(x){if(!x||typeof x!=="object")return {};return Object.fromEntries(["algorithm","lr","batch","parent_version","parent_epoch","epochs","rank","qa_rows","rehearsal_rows","scale"].filter(k=>typeof x[k]==="string"||N(x[k])).map(k=>[k,typeof x[k]==="string"?bounded(x[k],350):x[k]]))}
-function report(j){return {end:N(j.end)?j.end:undefined,best_loss_epoch:N(j.best_loss_epoch)?j.best_loss_epoch:undefined,training_status:bounded(j.training_status,70),possible_overfitting:j.possible_overfitting===true,summary:bounded(j.summary),reason:bounded(j.reason),validation_trend:bounded(j.validation_trend),parent:j.parent?{version:bounded(j.parent.version,20),epoch:N(j.parent.epoch)?j.parent.epoch:undefined}:undefined,training:config(j.training)}}
+function report(j){return {start:N(j.start)?j.start:undefined,expansionFirstEpoch:N(j.training?.expansion_first_epoch)?j.training.expansion_first_epoch:undefined,end:N(j.end)?j.end:undefined,best_loss_epoch:N(j.best_loss_epoch)?j.best_loss_epoch:undefined,training_status:bounded(j.training_status,70),possible_overfitting:j.possible_overfitting===true,summary:bounded(j.summary),reason:bounded(j.reason),validation_trend:bounded(j.validation_trend),parent:j.parent?{version:bounded(j.parent.version,20),epoch:N(j.parent.epoch)?j.parent.epoch:undefined}:undefined,training:config(j.training)}}
 const asJSON=(body,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
 async function snapshot(binding, env, priorRevision="",historyRequest=null){
  const {connectorId:CID,reports:REPORTS,folders:KNOWN}=privateConfig(env);
@@ -76,14 +76,14 @@ async function snapshot(binding, env, priorRevision="",historyRequest=null){
      const written=Number.isInteger(t.good_written)&&t.good_written>=0&&t.good_written<=16?t.good_written:Array.isArray(t.items)&&t.items.length===16&&t.items.every(i=>typeof i.good_written==="boolean")?t.items.filter(i=>i.good_written).length:undefined;
      tests[String(r.epoch)]={counts:c,...(written===undefined?{}:{good_written:written})};
     }
-    batches.push({end,key:historyKey(f),rows,tests});
+    batches.push({end,key:historyKey(f),rows,tests,meta:report(j)});
    }catch(e){if(e.status==="reauthentication_required")throw e;}
   }
   return {status:"success",version,batches};
  }
  let search;
  const readyFolder=env?.TRAINER_RESERVATIONS_FOLDER_URL;
- try{search=await invoke("search",{query:"Nietzsche-",item_type:"folder",topn:100});for(const f of search?.results||[]){const match=basename(f).match(/^Nietzsche-(\d{2,})$/i);const url=folderUrl(f);if(match&&url)folders["0."+Number(match[1])]=url}}catch(e){if(e.status==="reauthentication_required")throw e;errors.push("Version discovery unavailable")}
+ try{search=await invoke("search",{query:"Nietzsche-",item_type:"folder",topn:100});for(const f of search?.results||[]){const match=basename(f).match(/^Nietzsche-(\d{2,})$/i);const url=folderUrl(f);if(match&&url&&!folders["0."+Number(match[1])])folders["0."+Number(match[1])]=url}}catch(e){if(e.status==="reauthentication_required")throw e;errors.push("Version discovery unavailable")}
 
  const versions=[...new Set([...Object.keys(folders),...Object.keys(groups)])].sort((a,b)=>Number(a.split(".")[1])-Number(b.split(".")[1])).slice(-12);
  // Read folder inventories first. Identical inventories need no repeat report/epoch-file downloads.
@@ -96,9 +96,15 @@ async function snapshot(binding, env, priorRevision="",historyRequest=null){
  if(typeof readyFolder==="string"&&/^https:\/\/drive\.google\.com\/drive\/folders\/[\w-]+$/.test(readyFolder)){
   try{
    const records=await list(readyFolder);
-   const latestReportEnd=Math.max(0,...(groups["0.10"]||[]).map(r=>r.end));
-   const newer=records.map(f=>({file:f,end:Number(basename(f).match(/^Nietzsche_10_E(\d+)_started\.json$/i)?.[1])})).filter(r=>Number.isInteger(r.end)&&r.end>latestReportEnd).sort((a,b)=>b.end-a.end);
-   if(newer.length&&newer.filter(r=>r.end===newer[0].end).length===1)reservationCandidate=newer[0];
+   const lastEnd=v=>Math.max(0,...(groups[v]||[]).map(r=>r.end));
+   const activeVersion=lastEnd("0.11")>lastEnd("0.10")?"0.11":"0.10";
+   const later=records.map(f=>{
+    const legacy=basename(f).match(/^Nietzsche_10_E(\d+)_started\.json$/i);
+    const modern=basename(f).match(/^Nietzsche_11_S(\d+)_started\.json$/i);
+    return legacy?{file:f,version:"0.10",start:Number(legacy[1])-9,end:Number(legacy[1])}:modern?{file:f,version:"0.11",start:Number(modern[1])}:null;
+   }).filter(r=>r&&r.version===activeVersion&&Number.isSafeInteger(r.start)&&(r.version==="0.10"?r.end>lastEnd(r.version):r.start>lastEnd(r.version)));
+   if(later.length===1)reservationCandidate=later[0];
+   else if(later.length>1)errors.push("Multiple unresolved trainer reservations; active process not confirmed");
   }catch(e){if(e.status==="reauthentication_required")throw e;errors.push("Trainer reservation unavailable")}
  }
  const fingerprint=JSON.stringify([reservationCandidate?fileStamp(reservationCandidate.file):null,!!files.partial,sortedStamps(files),versions.map(v=>[v,folders[v]||null,inventories.has(v)?[!!inventories.get(v).partial,sortedStamps(inventories.get(v))]:null]),[...errors].sort()]);
@@ -108,8 +114,8 @@ async function snapshot(binding, env, priorRevision="",historyRequest=null){
  if(priorRevision===revision)return {status:"success",unchanged:true,revision,checkedAt:new Date().toISOString(),errors:[...new Set(errors)]};
  if(reservationCandidate){
   try{const {file,end}=reservationCandidate;const j=await jsonFile(file);
-   if(j?.version==="0.10"&&j.end===end&&j.start===end-9&&typeof j.run==="string"&&j.run.length>0){
-    reservation={version:"0.10",start:j.start,end:j.end,reservedAt:typeof file.modified_time==="string"?file.modified_time:undefined};
+   if(j?.version===reservationCandidate.version&&j.start===reservationCandidate.start&&Number.isSafeInteger(j.end)&&typeof j.run==="string"&&j.run.length>0&&(j.version==="0.10"?j.end===end&&j.start===end-9:j.end===j.start+2)){
+    reservation={version:j.version,start:j.start,end:j.end,reservedAt:typeof file.modified_time==="string"?file.modified_time:undefined};
    }else errors.push("Trainer reservation could not be verified");
   }catch(e){if(e.status==="reauthentication_required")throw e;errors.push("Trainer reservation could not be read")}
  }

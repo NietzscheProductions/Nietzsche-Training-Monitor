@@ -84,3 +84,20 @@ test("only a verified newer reservation is projected, without claiming active ex
  const r=await worker.fetch(new Request(base+"/api/snapshot",{method:"POST",headers:{origin:base}}),e,{props:{CONNECTORS:b}});
  const j=await r.json();assert.equal(j.status,"success");assert.deepEqual(j.reservation,{version:"0.10",start:11,end:20,reservedAt:"2026-12-24T12:00:00Z"});assert.equal(j.reservation.run,undefined);
 });
+test("0.11 reservation is keyed by start and an early-stopped completed block does not stay pending",async()=>{
+ const e={...env,MODEL_FOLDERS_JSON:JSON.stringify({"0.11":"https://drive.google.com/drive/folders/current_model"}),TRAINER_RESERVATIONS_FOLDER_URL:"https://drive.google.com/drive/folders/reservation_fixture"};
+ const files=[{id:"r271",title:"Nietzsche_11_E0271_evaluation.json"},{id:"r260",title:"Nietzsche_10_E0260_evaluation.json"}];
+ const b={...binding,invoke:async(cid,action,args)=>{
+  if(action==="fetch"&&args.url.endsWith("example_reports"))return success({content:JSON.stringify({files})});
+  if(action==="fetch"&&args.url.endsWith("reservation_fixture"))return success({content:JSON.stringify({files:[{id:"start270",title:"Nietzsche_11_S0270_started.json"},{id:"start272",title:"Nietzsche_11_S0272_started.json"},{id:"legacy",title:"Nietzsche_10_E0270_started.json"}]})});
+  if(action==="fetch"&&args.url.endsWith("current_model"))return success({content:JSON.stringify({files:[{id:"w271",title:"epoch-0271.npz"}]})});
+  if(action==="fetch"&&args.download_raw_file){
+   const j=args.url.includes("/start272/")?{version:"0.11",start:272,end:274,run:"private-id"}:args.url.includes("/r271/")?{version:"0.11",start:270,end:271,rows:[{epoch:270,loss:3.2,accuracy:.4},{epoch:271,loss:3.2,accuracy:.4}],parent:{version:"0.11",epoch:269},training:{expansion_first_epoch:265}}:{version:"0.10",end:260,rows:[{epoch:260,loss:3.2,accuracy:.4}]};
+   return success({b64_string:Buffer.from(JSON.stringify(j)).toString("base64")});
+  }
+  return binding.invoke(cid,action,args);
+ }};
+ const j=await (await worker.fetch(new Request(base+"/api/snapshot",{method:"POST",headers:{origin:base}}),e,{props:{CONNECTORS:b}})).json();
+ assert.equal(j.status,"success");assert.deepEqual(j.reservation,{version:"0.11",start:272,end:274});
+ assert.equal(j.models.find(m=>m.version==="0.11").report.expansionFirstEpoch,265);
+});
