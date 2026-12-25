@@ -32,14 +32,14 @@ function best(m){return m.rows.filter(r=>num(r.loss)).reduce((a,r)=>!a||r.loss<a
 function status(m){return m.report?.training_status?.replaceAll("_"," ")|| (m.rows.length&&m.report?.end>=m.rows.at(-1).epoch?"Evaluation saved":m.latestWeight?"Checkpoint saved; evaluation pending":"Waiting for results")}
 function detail(label,value){return '<div><dt>'+esc(label)+'</dt><dd>'+esc(value??"—")+'</dd></div>'}
 async function pool(items,limit,fn){let i=0;const workers=Array.from({length:Math.min(limit,items.length)},async()=>{while(i<items.length){const x=items[i++];try{await fn(x)}catch(e){errors.push(name(x)||String(x)+": "+e.message)}}});await Promise.all(workers)}
-const REFRESH_MS=5000;let snapshotRevision=null,liveReservation=null;
+const REFRESH_MS=5000;let snapshotRevision=null,liveReservation=null,liveReservationListingPartial=false;
 async function refresh(force=false){if(inflight)return;inflight=true;$("refresh").disabled=true;$("connection").className="state";$("connection").innerHTML="<i></i> Syncing";try{
  const res=await fetch("/api/snapshot",{method:"POST",headers:{"Content-Type":"application/json",...(!force&&snapshotRevision?{"X-Snapshot-Revision":snapshotRevision}:{})},body:"{}"});
  const data=await res.json();
  if(!res.ok||data.status!=="success"){let err=new Error(data.message||"Drive unavailable.");err.connect=data.connect;throw err}
  snapshotRevision=typeof data.revision==="string"?data.revision:null;
- if(!data.unchanged)liveReservation=data.reservation||null;
- for(const m of data.models||[]){let old=models.get(m.version);if(!m.rows?.length&&old?.rows?.length){m.rows=old.rows;m.tests=old.tests;m.report=old.report;m.reportUrl=old.reportUrl;m.reportModified=old.reportModified;}models.set(m.version,m)}
+ if(!data.unchanged){liveReservation=data.reservation||null;liveReservationListingPartial=data.reservationListingPartial===true;}
+ for(const m of data.models||[]){let old=models.get(m.version);if(!m.rows?.length&&old?.rows?.length){m.rows=old.rows;m.tests=old.tests;m.report=old.report;m.reportUrl=old.reportUrl;m.reportModified=old.reportModified;}if(m.historyListingPartial&&old?.historyReports){const seen=new Set((m.historyReports||[]).map(r=>r.end));m.historyReports=[...(m.historyReports||[]),...old.historyReports.filter(r=>!seen.has(r.end)&&chartHistoryCache.has(r.key))].sort((a,b)=>b.end-a.end)}models.set(m.version,m)}
  reportFolder=data.reportFolder||reportFolder; errors=data.errors||[];lastSync=new Date(data.checkedAt);$("lastSync").textContent=lastSync.toLocaleString();
  const switched=selectDefaultModel();if(!data.unchanged||switched)render();else advanceChartHistory();
  $("connection").className=errors.length?"state error":"state live";$("connection").innerHTML="<i></i> "+(errors.length?"Partial sync":"Drive connected");
@@ -264,7 +264,7 @@ function paintLive(){
  $("criticalBanner").hidden=!critical;
  $("criticalBanner").textContent=critical?"CRITICAL TRAINER ERROR — "+message:"";
  $("liveBadge").className="tag "+(error?"error":active&&fresh?"good":"");
- $("liveBadge").textContent=critical?"CRITICAL ERROR":error?"ERROR":!x?"Waiting for heartbeat":x.status==="idle"&&x.updated_at?"Between training blocks":liveLabels[x.status]||"Unknown";
+ $("liveBadge").textContent=critical?"CRITICAL ERROR":error?"ERROR":!x?"Waiting for heartbeat":x.status==="idle"&&x.updated_at?(liveReservationListingPartial&&!fresh?"Reservation status unknown":"Between training blocks"):liveLabels[x.status]||"Unknown";
  $("liveProgress").hidden=error;
  $("liveStats").hidden=error;
  $("liveUpdated").hidden=error;
@@ -275,7 +275,7 @@ function paintLive(){
   $("liveUpdated").textContent="";
   return;
  }
- $("liveDetail").textContent=!x||x.status==="idle"?(x?.updated_at?"Between training blocks. Last reported trainer measurements are below.":"Waiting for the automatic trainer to publish its first heartbeat. No second training session is needed."):"Nietzsche "+x.version+" · "+(x.device||"Device not reported")+" · "+(liveLabels[x.status]||"Unknown");
+ $("liveDetail").textContent=!x||x.status==="idle"?(x?.updated_at?(liveReservationListingPartial&&!fresh?"Last heartbeat reported idle, but the reservation listing is incomplete. Current trainer status is not confirmed.":"Between training blocks. Last reported trainer measurements are below."):"Waiting for the automatic trainer to publish its first heartbeat. No second training session is needed."):"Nietzsche "+x.version+" · "+(x.device||"Device not reported")+" · "+(liveLabels[x.status]||"Unknown");
  const progress=x&&num(x.step)&&num(x.steps)&&x.steps>0?100*Math.min(1,x.step/x.steps):0;
  $("liveBar").style.width=progress.toFixed(1)+"%";$("liveProgress").setAttribute("aria-label","Current epoch progress "+progress.toFixed(0)+" percent");
  const rate=num(x?.steps_per_second)?x.steps_per_second:observedStepRate;

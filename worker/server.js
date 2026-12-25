@@ -52,9 +52,32 @@ async function snapshot(binding, env, priorRevision="",historyRequest=null){
    const limited=[...all.values()];limited.partial=true;return limited;
   }catch(e){if(e.status==="reauthentication_required")throw e;return boundedFiles}
  }
- async function jsonFile(f){if(Number(f.size)>1200000)throw new AppError("tool_error","JSON report exceeds the read limit.");const url=fileUrl(f);if(!url)throw new AppError("tool_error","Invalid report identifier.");const r=await invoke("fetch",{url,download_raw_file:true,include_base64:true});if(r?.b64_string){const bytes=Uint8Array.from(atob(r.b64_string),c=>c.charCodeAt(0));return JSON.parse(new TextDecoder().decode(bytes))}if(typeof r?.content==="string"&&r.content)return JSON.parse(r.content);throw new AppError("tool_error","JSON metrics are unavailable.")}
+ async function jsonFile(f){if(Number(f.size)>1200000)throw new AppError("tool_error","JSON report exceeds the read limit.");const url=fileUrl(f);if(!url)throw new AppError("tool_error","Invalid report identifier.");const r=await invoke("fetch",{url,download_raw_file:true,include_base64:true});if(r?.b64_string){if(r.b64_string.length>1600010)throw new AppError("tool_error","JSON file exceeds the read limit.");const bytes=Uint8Array.from(atob(r.b64_string),c=>c.charCodeAt(0));return JSON.parse(new TextDecoder().decode(bytes))}if(typeof r?.content==="string"&&r.content&&r.content.length<=1200000)return JSON.parse(r.content);throw new AppError("tool_error","JSON metrics are unavailable.")}
  const errors=[],folders={...KNOWN},groups={};
- const files=await list(REPORTS);if(files.partial)errors.push("Report folder listing may be incomplete");for(const f of files){const m=basename(f).match(/^Nietzsche_(\d+)_E(\d+)_evaluation\.json$/i);if(m)(groups["0."+Number(m[1])]??=[]).push({file:f,end:Number(m[2])})}
+ let files=await list(REPORTS);
+ // Use a separately maintained, visitor-private metadata index only if the live folder is partial.
+ // Never claim a complete live listing based on an index; fresh direct metadata takes precedence.
+ if(files.partial){
+  const indexUrl=env?.REPORT_INDEX_URL;
+  const match=typeof indexUrl==="string"&&indexUrl.match(/^https:\/\/drive\.google\.com\/file\/d\/([\w-]+)\/view$/);
+  if(match){
+   try{
+    const j=await jsonFile({id:match[1]});
+    if(j?.schema!==1||j.folder!==REPORTS||!Array.isArray(j.files)||j.files.length<1||j.files.length>2000||!Number.isFinite(Date.parse(j.generated_at))||Date.parse(j.generated_at)>Date.now()+300000)throw new Error("invalid private index");
+    const merged=new Map();
+    for(const f of j.files){
+     if(!f||!/^[-\w]+$/.test(f.id||"")||!/^Nietzsche_\d+_E\d+_evaluation\.json$/i.test(f.title||"")||!Number.isFinite(Number(f.size))||Number(f.size)<=0||Number(f.size)>1200000||!Number.isFinite(Date.parse(f.modified_time))||merged.has(f.id))throw new Error("invalid indexed report");
+     merged.set(f.id,{id:f.id,title:f.title,size:String(f.size),modified_time:f.modified_time});
+    }
+    const overlap=files.some(f=>merged.has(f.id));
+    if(!overlap)throw new Error("index does not overlap current folder inventory");
+    for(const f of files){if(f.id)merged.set(f.id,f)}
+    files=[...merged.values()];files.partial=true;
+    errors.push("Report listing limited; private history index supplements saved reports as of "+new Date(j.generated_at).toISOString().slice(0,16).replace("T"," ")+" UTC");
+   }catch(e){if(e.status==="reauthentication_required")throw e;errors.push("Report folder listing may be incomplete; private history index unavailable")}
+  }else errors.push("Report folder listing may be incomplete");
+ }
+ for(const f of files){const m=basename(f).match(/^Nietzsche_(\d+)_E(\d+)_evaluation\.json$/i);if(m)(groups["0."+Number(m[1])]??=[]).push({file:f,end:Number(m[2])})}
  const historyKey=f=>JSON.stringify([f.id||"",f.modified_time||f.updated_at||"",String(f.size||"")]);
  if(historyRequest){
   const {version,ends}=historyRequest;
@@ -92,10 +115,11 @@ async function snapshot(binding, env, priorRevision="",historyRequest=null){
  const fileStamp=f=>[String(f.id||""),basename(f),String(f.modified_time||f.updated_at||""),String(f.size||"")];
  const sortedStamps=items=>items.map(fileStamp).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
  // A reservation is evidence of an authorized block, not evidence of a running process.
- let reservationCandidate=null,reservation=null;
+ let reservationCandidate=null,reservation=null,reservationListingPartial=false;
  if(typeof readyFolder==="string"&&/^https:\/\/drive\.google\.com\/drive\/folders\/[\w-]+$/.test(readyFolder)){
   try{
    const records=await list(readyFolder);
+   if(records.partial){reservationListingPartial=true;errors.push("Trainer reservation listing may be incomplete")}
    const lastEnd=v=>Math.max(0,...(groups[v]||[]).map(r=>r.end));
    const activeVersion=lastEnd("0.11")>lastEnd("0.10")?"0.11":"0.10";
    const later=records.map(f=>{
@@ -105,9 +129,9 @@ async function snapshot(binding, env, priorRevision="",historyRequest=null){
    }).filter(r=>r&&r.version===activeVersion&&Number.isSafeInteger(r.start)&&(r.version==="0.10"?r.end>lastEnd(r.version):r.start>lastEnd(r.version)));
    if(later.length===1)reservationCandidate=later[0];
    else if(later.length>1)errors.push("Multiple unresolved trainer reservations; active process not confirmed");
-  }catch(e){if(e.status==="reauthentication_required")throw e;errors.push("Trainer reservation unavailable")}
+  }catch(e){if(e.status==="reauthentication_required")throw e;reservationListingPartial=true;errors.push("Trainer reservation unavailable")}
  }
- const fingerprint=JSON.stringify([reservationCandidate?fileStamp(reservationCandidate.file):null,!!files.partial,sortedStamps(files),versions.map(v=>[v,folders[v]||null,inventories.has(v)?[!!inventories.get(v).partial,sortedStamps(inventories.get(v))]:null]),[...errors].sort()]);
+ const fingerprint=JSON.stringify([reservationCandidate?fileStamp(reservationCandidate.file):null,reservationListingPartial,!!files.partial,sortedStamps(files),versions.map(v=>[v,folders[v]||null,inventories.has(v)?[!!inventories.get(v).partial,sortedStamps(inventories.get(v))]:null]),[...errors].sort()]);
  const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(fingerprint));
  const revision=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,"0")).join("");
  const initialErrorCount=errors.length;
@@ -127,7 +151,7 @@ async function snapshot(binding, env, priorRevision="",historyRequest=null){
  for(let k=0;k<mf.length;k+=3){await Promise.all(mf.slice(k,k+3).map(async f=>{try{const j=await jsonFile(f),e=Number(basename(f).match(/\d+/)[0]);if((!j.version||String(j.version)===v)&&j.epoch===e&&N(j.loss)&&N(j.accuracy))rowMap.set(e,projectRow(j,v))}catch{errors.push(v+" epoch metadata unavailable")}}))}m.rows=[...rowMap.values()].sort((a,b)=>a.epoch-b.epoch);
  }catch(e){if(e.status==="reauthentication_required")throw e;errors.push(v+" checkpoint folder unavailable")}}
  models.push(m)}
- await Promise.all(Array.from({length:Math.min(2,versions.length)},async()=>{while(i<versions.length)await loadVersion(versions[i++])}));return {status:"success",checkedAt:new Date().toISOString(),models,reservation,reportFolder:REPORTS,revision:errors.length===initialErrorCount?revision:null,errors:[...new Set(errors)]}
+ await Promise.all(Array.from({length:Math.min(2,versions.length)},async()=>{while(i<versions.length)await loadVersion(versions[i++])}));return {status:"success",checkedAt:new Date().toISOString(),models,reservation,reservationListingPartial,reportFolder:REPORTS,revision:errors.length===initialErrorCount?revision:null,errors:[...new Set(errors)]}
 }
 async function liveTelemetry(binding,env){
  const {connectorId}=privateConfig(env), url=env?.LIVE_TELEMETRY_URL;
